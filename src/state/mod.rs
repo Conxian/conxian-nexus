@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::Mutex;
 
+pub mod epoch;
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct MerkleProof {
     pub leaf: String,
@@ -447,9 +449,9 @@ impl MMRFoundation {
         }
 
         let mut root_hash = self.peaks[0];
-        for i in 1..self.peaks.len() {
+        for peak in &self.peaks[1..] {
             let mut hasher = Sha256::new();
-            hasher.update(self.peaks[i]);
+            hasher.update(peak);
             hasher.update(root_hash);
             root_hash = hasher.finalize().into();
         }
