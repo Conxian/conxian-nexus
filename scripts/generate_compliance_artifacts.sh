@@ -13,7 +13,7 @@ cd "${repository_root}"
 cargo metadata --locked --format-version 1 | python3 -c '
 import json, sys
 packages = json.load(sys.stdin)["packages"]
-expected = {"lib-conxian-core": ("0.3.3", "cf7532fdcce2121f5ca416dc2c5fe598e3cabfe6"), "xxhash-rust": ("0.8.21", None)}
+expected = {"lib-conxian-core": ("0.3.3", "f1b651967b3b9dcd67cc50745207bc556bf6f3a0"), "xxhash-rust": ("0.8.21", None)}
 for name, (version, revision) in expected.items():
     matches = [p for p in packages if p["name"] == name]
     if len(matches) != 1 or matches[0]["version"] != version:

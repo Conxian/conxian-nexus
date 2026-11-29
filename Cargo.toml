@@ -24,7 +24,7 @@ x509-cert = "0.3"
 hmac = "0.13"
 rand = "0.10"
 hex = "0.4"
-lib-conxian-core = { git = "https://github.com/Conxian/lib-conxian-core", rev = "cf7532fdcce2121f5ca416dc2c5fe598e3cabfe6" }
+lib-conxian-core = { git = "https://github.com/Conxian/lib-conxian-core", rev = "f1b651967b3b9dcd67cc50745207bc556bf6f3a0" }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 dotenvy = "0.15"
