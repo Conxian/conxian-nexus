@@ -46,7 +46,7 @@ Maintained by Conxian-Labs as public infrastructure. It provides the proof basel
 - **Middleware:** `conxian-gateway` (routing, ISO 20022, tenancy and compliance)
 - **Libraries:** Nexus-owned protocol and compatibility primitives
 - **Operations:** `conxius-platform` (managed deployment and SLA evidence)
-- **Clients:** `conxius-wallet`, `conxian_ui`
+- **Clients:** `conxius-wallet`
 
 ## Architecture
 
@@ -82,7 +82,7 @@ Comprehensive documentation is available at [docs.conxian-labs.com/nexus](https:
 ### Prerequisites
 
 - Docker and Docker Compose
-- Rust 1.98.1 (MSRV), PostgreSQL 15, and Redis 7
+- Rust 1.100.0 (MSRV), PostgreSQL 15, and Redis 7
 
 ### Setup & Local Development
 

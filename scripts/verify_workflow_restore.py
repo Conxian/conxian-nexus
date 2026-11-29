@@ -22,7 +22,7 @@ MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
 def validate_container(info: dict, expected_id: str, role: str) -> None:
     config = info.get("Config", {})
     labels = config.get("Labels") or {}
-    if (info.get("Id") != expected_id or config.get("Image") != "postgres:17"
+    if (info.get("Id") != expected_id or config.get("Image") != "postgres:19"
             or labels.get("conxian.fixture") != FIXTURE_LABEL
             or labels.get("conxian.fixture.role") != role
             or not info.get("State", {}).get("Running")):
@@ -88,7 +88,7 @@ def verify(source: str, target: str, source_sha: str, output: Path) -> dict:
     def pg(container: str, command: str, *args: str, data: bytes | None = None) -> bytes:
         # Fixed disposable identity; never read DATABASE_URL or inherit libpq
         # overrides from the host/container. No production credentials accepted.
-        return docker("exec", "-i", container, "env", "-i", "PATH=/usr/lib/postgresql/17/bin:/usr/local/bin:/usr/bin:/bin",
+        return docker("exec", "-i", container, "env", "-i", "PATH=/usr/lib/postgresql/19/bin:/usr/local/bin:/usr/bin:/bin",
                       "PGHOST=127.0.0.1", "PGPORT=5432", "PGDATABASE=conformance_test",
                       "PGUSER=conformance", "PGPASSWORD=conformance-fixture-only",
                       "PGCONNECT_TIMEOUT=5", command, *args, data=data)

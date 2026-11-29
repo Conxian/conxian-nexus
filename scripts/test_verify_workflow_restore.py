@@ -11,7 +11,7 @@ from verify_workflow_restore import fingerprint, validate_container, validate_sn
 class WorkflowRecoveryBoundaryTests(unittest.TestCase):
     def fixture(self):
         return {"Id": "a" * 64, "State": {"Running": True}, "Config": {
-            "Image": "postgres:17", "Labels": {
+            "Image": "postgres:19", "Labels": {
                 "conxian.fixture": "nexus-workflow-recovery", "conxian.fixture.role": "source"}}}
 
     def snapshot(self):
