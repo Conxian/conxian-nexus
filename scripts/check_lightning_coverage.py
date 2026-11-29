@@ -33,7 +33,7 @@ SCOPED_SOURCE_BLOCKS: dict[str, list[tuple[str, str]]] = {
         ("    if payload.dlc_contract_id.trim().is_empty()", "\n    // Compute canonical outcome digest"),
     ],
     "src/api/rest.rs": [
-        ('        .nest("/v1/dlc", dlc_routes())', '\n        .nest("/v1/erp", erp_routes())'),
+        ('    Router::new()\n        .route("/health", get(health_handler))', '\n        .nest("/v1/erp", erp_routes())'),
     ],
     "src/executor/lightning.rs": [
         ("impl fmt::Display for LightningFailureType {", "\n#[cfg(test)]\nmod tests"),
