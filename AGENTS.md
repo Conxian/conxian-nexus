@@ -152,7 +152,7 @@ The table below is an SDK-registry snapshot, not canonical coverage. Consume Cor
 
 ### Core Module Usage (Session 58 — Aug 2026)
 
-Nexus consumes `lib-conxian-core` (v0.3.3, exact git rev `b85625f`) directly through three module boundaries. The legacy `compat::core_bridge::core_types` re-export shim was removed in PR #259 — Nexus now imports canonical types straight from their source modules:
+Nexus consumes `lib-conxian-core` (v0.3.3 line, exact git rev `cf7532fd`) directly through three module boundaries. The legacy `compat::core_bridge::core_types` re-export shim was removed in PR #259 — Nexus now imports canonical types straight from their source modules:
 
 | Core module | Nexus consumer | Types used |
 |-------------|----------------|------------|
