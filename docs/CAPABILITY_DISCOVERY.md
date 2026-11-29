@@ -2,6 +2,8 @@
 
 Nexus observes and verifies universal-chain state for the public conxian.org protocol boundary. Managed deployments and SLAs belong to conxian-labs.com; execution belongs to Gateway and signing authority stays with users/providers. Bitcoin L1 is the canonical trust/finality root. External chains, layers, and assets are valid; there is no native Conxian token or staking incentive.
 
+Nexus publishes its consumer declaration at `tests/fixtures/capability/consumer_declaration.json`. It is generated from Core's `consumer_declaration_template` and validated by `ConsumerCapabilityDeclaration::validate_complete()` in `tests/capability_declaration.rs`. Every row is `known` with no evidence references, so the file claims no adapter, no observation and no production support. A Core taxonomy change that is not propagated here fails Nexus CI, and Core's validator rejects a row whose maturity outruns its evidence, a stale taxonomy version, or a family that disagrees with `chain_family_for`.
+
 `GET /v1/capabilities` returns `Cache-Control: no-store` and a diagnostic registration manifest derived from actual typed state/executor components. It reports ten registrations, including coarse families/protocols. Ten registrations are not ten exact-chain connections. Each remains `health: not-observed`, `production_support: not-evidenced`, with no qualified operations. Discovery performs no RPC, signing, or execution.
 
 The proof manifest and authenticated admin chain list include the same discovery information. Legacy four-element chain arrays remain for compatibility, labelled `legacy-interface-families-not-live-support`.
