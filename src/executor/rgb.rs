@@ -90,14 +90,9 @@ impl RGBAdapter {
             anyhow::bail!("Invalid RGB contract ID length: too short");
         }
 
-        // Schema heuristics based on suffix or patterns (simulated)
-        if contract_id.contains("_nia") {
-            Ok(RGBSchema::NIA)
-        } else if contract_id.contains("_lnpbp") {
-            Ok(RGBSchema::LNPBP)
-        } else {
-            Ok(RGBSchema::Unknown)
-        }
+        // No RGB schema parser is wired yet. Do not infer a schema from a
+        // cosmetic suffix; report Unknown until the real contract data is read.
+        Ok(RGBSchema::Unknown)
     }
 
     /// Performs a contract lookup.
@@ -119,11 +114,11 @@ impl RGBAdapter {
                 );
                 Ok(Some(RGBContractMetadata {
                     contract_id: contract_id.to_string(),
-                    status: "verified".to_string(),
+                    status: "shadow".to_string(),
                     mode: RGBRolloutMode::Shadow,
                     schema,
-                    supply_total: Some(100_000_000),
-                    issued_at_height: Some(840_000),
+                    supply_total: None,
+                    issued_at_height: None,
                 }))
             }
             RGBRolloutMode::Active => {
@@ -133,8 +128,8 @@ impl RGBAdapter {
                         status: "active".to_string(),
                         mode: RGBRolloutMode::Active,
                         schema,
-                        supply_total: Some(100_000_000),
-                        issued_at_height: Some(840_000),
+                        supply_total: None,
+                        issued_at_height: None,
                     }))
                 } else {
                     tracing::warn!(
@@ -177,13 +172,13 @@ mod tests {
             adapter
                 .validate_contract_id("rgb:asset_nia_123456789012345678901234567890")
                 .unwrap(),
-            RGBSchema::NIA
+            RGBSchema::Unknown
         );
         assert_eq!(
             adapter
                 .validate_contract_id("rgb:asset_lnpbp_123456789012345678901234567890")
                 .unwrap(),
-            RGBSchema::LNPBP
+            RGBSchema::Unknown
         );
         assert_eq!(
             adapter.validate_contract_id(valid_contract_id()).unwrap(),
@@ -198,7 +193,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_lookup_contract_returns_verified_payload_in_shadow_mode() {
+    async fn test_lookup_contract_returns_shadow_payload_in_shadow_mode() {
         let adapter = RGBAdapter::new(RGBRolloutMode::Shadow);
         let metadata = adapter
             .lookup_contract(valid_contract_id())
@@ -207,9 +202,11 @@ mod tests {
             .unwrap();
 
         assert_eq!(metadata.contract_id, valid_contract_id());
-        assert_eq!(metadata.status, "verified");
+        assert_eq!(metadata.status, "shadow");
         assert_eq!(metadata.mode, RGBRolloutMode::Shadow);
         assert_eq!(metadata.schema, RGBSchema::Unknown);
+        assert_eq!(metadata.supply_total, None);
+        assert_eq!(metadata.issued_at_height, None);
     }
 
     #[tokio::test]
