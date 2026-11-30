@@ -28,7 +28,7 @@ Releases are processed through the 7-stage automated workflow in `.github/workfl
 | **3** | **Version Validation & Notes Extraction** | Ensures tag version matches `Cargo.toml` `version` field; parses release notes directly from `CHANGELOG.md`. |
 | **4** | **Release License Compliance Gate** | Executes `scripts/run_license_compliance.sh` using pinned tools (`cargo-deny` 0.18.6, `cargo-about` 0.8.2, `cargo-cyclonedx` 0.5.7) to verify software licenses and generate SBOM/attestation artifacts in `target/compliance/`. |
 | **5** | **Create GitHub Release** | Automatically creates the GitHub Release with extracted changelog notes and prerelease flags if applicable. |
-| **6** | **Publish to crates.io** | Automatically publishes the crate to `crates.io` using `CARGO_REGISTRY_TOKEN` upon git tag push. |
+| **6** | **Conditional crates.io publication** | Publishes only when `CARGO_REGISTRY_TOKEN` is configured; otherwise the job records `has_token=false` and skips. The GitHub tag and release assets remain the release identity. |
 | **7** | **Generate SLSA Attestation** | Generates SLSA build provenance attestations for the compiled release binary (`./target/release/conxian-nexus`). |
 
 ## Release Step-by-Step Procedure
@@ -71,4 +71,17 @@ Releases are processed through the 7-stage automated workflow in `.github/workfl
 - [ ] Production storage boundary (remote authenticated Postgres/Redis) verified.
 - [ ] No secrets, private operational data, or forbidden testnet keys introduced.
 - [ ] CODEOWNERS review obtained for governance and release changes.
-- [ ] GitHub Release, crates.io package, and SLSA attestation generated upon pipeline completion.
+- [ ] GitHub Release, release assets/checksums, and SLSA attestation generated upon pipeline completion; crates.io publication is recorded as published or explicitly skipped.
+
+## Rollback and recovery
+
+Release tags are protected and must not be moved or deleted. If a published release is defective:
+
+1. Stop promotion and mark the affected GitHub Release as a pre-release so it is not presented as current.
+2. Cut a corrective patch `vX.Y.(Z+1)` from reviewed `main`; do not reuse the bad version.
+3. Attach the binary, SBOM, checksums, and provenance to the corrective release.
+4. For a running deployment, redeploy the last known-good image digest and verify `/health` and the affected endpoint before reopening traffic.
+5. If a migration is implicated, follow the forward-fix or restore procedure in the relevant operations runbook; do not roll back the database schema blindly.
+6. Record the incident, the last-known-good digest, the corrective tag, and the verification evidence in the release issue.
+
+Owner: repository release owner. Verification: checksum and `gh attestation verify` on the corrective assets, plus the runtime health check for the deployed service.
