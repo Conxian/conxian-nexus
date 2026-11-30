@@ -170,15 +170,15 @@ For more detailed setup instructions, including production hardening, see the [O
 - [REPO_OWNERSHIP.md](./docs/REPO_OWNERSHIP.md)
 - [LICENSE](./LICENSE)
 
-## Support Expectations & Escalation SLA Matrix
+## Support Expectations & Escalation Matrix
 
-As a sovereign, non-custodial infrastructure component, Conxian Nexus operates on a fail-closed model. Public support expectations and escalation paths are strictly codified as follows:
+As a sovereign, non-custodial infrastructure component, Conxian Nexus operates on a fail-closed model. Public support is community best-effort with **no guaranteed response or resolution SLA**. The targets below are non-binding maintainer guidelines; commercial commitments exist only under a signed B2B agreement.
 
-| Severity Level | Definition | Response Target | Resolution Target | Escalation Path |
+| Severity Level | Definition | Target Acknowledgment | Target Resolution | Escalation Path |
 |---|---|---|---|---|
-| **L3 - Critical** | Network downtime, TEE/Enclave attestation failures, or potential security vulnerabilities. | < 2 Hours | < 12 Hours | Email to `security@conxian-labs.com` / PGP-encrypted dispatch to lead maintainers. |
-| **L2 - Major** | Multi-chain adapter synchronization drift (> 2 blocks) triggering Safety Mode, or SRL-1 payment recovery blocks. | < 6 Hours | < 24 Hours | Technical Issue template on GitHub / routing via `@Conxian/security-team`. |
-| **L1 - Minor** | Local configuration, documentation ambiguity, non-breaking CLI issues, or API telemetry updates. | < 24 Hours | < 48 Hours | General Support template on GitHub / routing to community maintainers. |
+| **L3 - Critical** | Network downtime, TEE/Enclave attestation failures, or potential security vulnerabilities. | 3 business days | Best effort; target advisory within 10 business days. | Email to `security@conxian-labs.com` / PGP-encrypted dispatch to lead maintainers. |
+| **L2 - Major** | Multi-chain adapter synchronization drift (> 2 blocks) triggering Safety Mode, or SRL-1 payment recovery blocks. | 5 business days | Best effort; target within 20 business days. | Technical Issue template on GitHub / routing via `@Conxian/security-team`. |
+| **L1 - Minor** | Local configuration, documentation ambiguity, non-breaking CLI issues, or API telemetry updates. | 10 business days | Roadmap dependent; no fixed date. | General Support template on GitHub / routing to community maintainers. |
 
 All issues are routed and prioritized according to the administrative registry in [CODEOWNERS](./.github/CODEOWNERS). Technical compliance is managed under the policies described in [CONTRIBUTING.md](./CONTRIBUTING.md) and [SECURITY.md](./SECURITY.md).
 

@@ -26,7 +26,7 @@ async fn test_rgb_adapter_disabled_rejects_all() {
 }
 
 #[tokio::test]
-async fn test_rgb_adapter_shadow_returns_mock() {
+async fn test_rgb_adapter_shadow_returns_non_authoritative_payload() {
     let adapter = RGBAdapter::new(RGBRolloutMode::Shadow);
 
     let result = adapter
@@ -43,7 +43,7 @@ async fn test_rgb_adapter_shadow_returns_mock() {
         "rgb:test123456_nia_long_enough_id_for_validation"
     );
     assert_eq!(json["mode"], "shadow");
-    assert_eq!(json["status"], "verified");
+    assert_eq!(json["status"], "shadow");
 }
 
 #[tokio::test]
@@ -623,18 +623,18 @@ async fn test_rgb_validation_edge_cases() {
     // Length check
     assert!(adapter.validate_contract_id("rgb:short").is_err());
 
-    // Schema heuristics
+    // No schema parser is wired: suffix text must not imply a schema.
     assert_eq!(
         adapter
             .validate_contract_id("rgb:asset_nia_123456789012345678901234567890")
             .unwrap(),
-        conxian_nexus::executor::rgb::RGBSchema::NIA
+        conxian_nexus::executor::rgb::RGBSchema::Unknown
     );
     assert_eq!(
         adapter
             .validate_contract_id("rgb:asset_lnpbp_123456789012345678901234567890")
             .unwrap(),
-        conxian_nexus::executor::rgb::RGBSchema::LNPBP
+        conxian_nexus::executor::rgb::RGBSchema::Unknown
     );
     assert_eq!(
         adapter
