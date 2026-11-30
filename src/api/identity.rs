@@ -15,6 +15,12 @@ use serde::{Deserialize, Serialize};
 pub struct IdentityResolveRequest {
     pub name: String,
     pub protocol: String, // "BNS", "ENS", "WorldID"
+    pub nullifier_hash: Option<String>,
+    pub merkle_root: Option<String>,
+    pub proof: Option<String>,
+    pub verification_level: Option<String>,
+    pub action: Option<String>,
+    pub signal: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -27,6 +33,11 @@ pub struct IdentityResolveResponse {
 #[derive(Deserialize)]
 struct BnsNameResponse {
     address: String,
+}
+
+fn is_worldid_hex(value: &str) -> bool {
+    let hex = value.strip_prefix("0x").unwrap_or(value);
+    hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 pub async fn resolve_identity_handler(
@@ -201,13 +212,144 @@ pub async fn resolve_identity_handler(
                     .into_response();
             }
 
-            tracing::warn!("WorldID verification not implemented. Dropping request for security.");
+            let (Some(nullifier_hash), Some(merkle_root), Some(proof)) = (
+                payload.nullifier_hash.as_deref(),
+                payload.merkle_root.as_deref(),
+                payload.proof.as_deref(),
+            ) else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(IdentityResolveResponse {
+                        address: "".to_string(),
+                        protocol: payload.protocol,
+                        proof_of_personhood: false,
+                    }),
+                )
+                    .into_response();
+            };
+
+            if !is_worldid_hex(nullifier_hash) || !is_worldid_hex(merkle_root) || proof.is_empty() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(IdentityResolveResponse {
+                        address: "".to_string(),
+                        protocol: payload.protocol,
+                        proof_of_personhood: false,
+                    }),
+                )
+                    .into_response();
+            }
+
+            let action = payload.action.as_deref().unwrap_or(payload.name.as_str());
+            if action.is_empty() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(IdentityResolveResponse {
+                        address: "".to_string(),
+                        protocol: payload.protocol,
+                        proof_of_personhood: false,
+                    }),
+                )
+                    .into_response();
+            }
+
+            let verification_level = payload.verification_level.as_deref().unwrap_or("orb");
+            if verification_level != "orb" && verification_level != "device" {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(IdentityResolveResponse {
+                        address: "".to_string(),
+                        protocol: payload.protocol,
+                        proof_of_personhood: false,
+                    }),
+                )
+                    .into_response();
+            }
+
+            let mut body = serde_json::json!({
+                "nullifier_hash": nullifier_hash,
+                "merkle_root": merkle_root,
+                "proof": proof,
+                "verification_level": verification_level,
+                "action": action,
+            });
+            if let Some(signal) = payload.signal.as_deref().filter(|s| !s.is_empty()) {
+                body["signal"] = serde_json::Value::String(signal.to_string());
+            }
+
+            let url = format!(
+                "{}/api/v2/verify/{}",
+                state.config.worldid_api_url.trim_end_matches('/'),
+                app_id
+            );
+            let resp = match state.http_client.post(&url).json(&body).send().await {
+                Ok(resp) => resp,
+                Err(err) => {
+                    tracing::warn!(error = %err, "WorldID verification request failed");
+                    return (
+                        StatusCode::BAD_GATEWAY,
+                        Json(IdentityResolveResponse {
+                            address: "".to_string(),
+                            protocol: payload.protocol,
+                            proof_of_personhood: false,
+                        }),
+                    )
+                        .into_response();
+                }
+            };
+
+            if !resp.status().is_success() {
+                tracing::warn!(status = %resp.status(), "WorldID proof rejected");
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(IdentityResolveResponse {
+                        address: "".to_string(),
+                        protocol: payload.protocol,
+                        proof_of_personhood: false,
+                    }),
+                )
+                    .into_response();
+            }
+
+            #[derive(Deserialize)]
+            struct WorldIdVerifyResponse {
+                success: bool,
+            }
+
+            let parsed: WorldIdVerifyResponse = match resp.json().await {
+                Ok(parsed) => parsed,
+                Err(err) => {
+                    tracing::warn!(error = %err, "WorldID response JSON parse failed");
+                    return (
+                        StatusCode::BAD_GATEWAY,
+                        Json(IdentityResolveResponse {
+                            address: "".to_string(),
+                            protocol: payload.protocol,
+                            proof_of_personhood: false,
+                        }),
+                    )
+                        .into_response();
+                }
+            };
+
+            if !parsed.success {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(IdentityResolveResponse {
+                        address: "".to_string(),
+                        protocol: payload.protocol,
+                        proof_of_personhood: false,
+                    }),
+                )
+                    .into_response();
+            }
+
             (
-                StatusCode::NOT_IMPLEMENTED,
+                StatusCode::OK,
                 Json(IdentityResolveResponse {
-                    address: "".to_string(),
+                    address: nullifier_hash.to_string(),
                     protocol: payload.protocol,
-                    proof_of_personhood: false,
+                    proof_of_personhood: true,
                 }),
             )
                 .into_response()
@@ -241,10 +383,12 @@ mod tests {
     use axum::extract::{Query, State};
     use std::collections::HashSet;
     use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    fn mock_app_state(worldid_app_id: &str) -> AppState {
+    fn mock_app_state(worldid_app_id: &str, worldid_api_url: &str) -> AppState {
         let mut config = Config::default_test();
         config.worldid_app_id = worldid_app_id.to_string();
+        config.worldid_api_url = worldid_api_url.to_string();
         let config = Arc::new(config);
         let storage = Arc::new(Storage::from_config_lazy(&config).unwrap());
         let nexus_state = Arc::new(NexusState::new());
@@ -269,12 +413,36 @@ mod tests {
         }
     }
 
+    fn worldid_request(
+        name: &str,
+        nullifier_hash: &str,
+        merkle_root: &str,
+        proof: &str,
+    ) -> IdentityResolveRequest {
+        IdentityResolveRequest {
+            name: name.to_string(),
+            protocol: "WorldID".to_string(),
+            nullifier_hash: Some(nullifier_hash.to_string()),
+            merkle_root: Some(merkle_root.to_string()),
+            proof: Some(proof.to_string()),
+            verification_level: Some("orb".to_string()),
+            action: Some("conxian-identity".to_string()),
+            signal: Some("tenant0".to_string()),
+        }
+    }
+
     #[tokio::test]
     async fn test_resolve_identity_unsupported_protocol() {
-        let state = mock_app_state("");
+        let state = mock_app_state("", "https://developer.worldcoin.org");
         let req = IdentityResolveRequest {
             name: "alice.btc".to_string(),
             protocol: "UNKNOWN".to_string(),
+            nullifier_hash: None,
+            merkle_root: None,
+            proof: None,
+            verification_level: None,
+            action: None,
+            signal: None,
         };
 
         let res = resolve_identity_handler(State(state), Query(req))
@@ -285,11 +453,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_resolve_identity_worldid_missing_app_id() {
-        let state = mock_app_state("");
-        let req = IdentityResolveRequest {
-            name: "alice".to_string(),
-            protocol: "WorldID".to_string(),
-        };
+        let state = mock_app_state("", "https://developer.worldcoin.org");
+        let req = worldid_request("alice", &"0".repeat(64), &"1".repeat(64), "0xproof");
 
         let res = resolve_identity_handler(State(state), Query(req))
             .await
@@ -298,16 +463,85 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_resolve_identity_worldid_not_implemented() {
-        let state = mock_app_state("app_12345");
+    async fn test_resolve_identity_worldid_requires_proof_material() {
+        let state = mock_app_state("app_12345", "https://developer.worldcoin.org");
         let req = IdentityResolveRequest {
             name: "alice".to_string(),
             protocol: "WorldID".to_string(),
+            nullifier_hash: None,
+            merkle_root: None,
+            proof: None,
+            verification_level: None,
+            action: None,
+            signal: None,
         };
 
         let res = resolve_identity_handler(State(state), Query(req))
             .await
             .into_response();
-        assert_eq!(res.status(), StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    }
+
+    async fn worldid_server(status: &str, body: &str) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 8192];
+            let size = stream.read(&mut request).await.unwrap();
+            let text = std::str::from_utf8(&request[..size]).unwrap();
+            assert!(text.starts_with("POST /api/v2/verify/app_12345 "));
+            assert!(text.contains("\"action\":\"conxian-identity\""));
+            assert!(text.contains("\"verification_level\":\"orb\""));
+            stream.write_all(response.as_bytes()).await.unwrap();
+        });
+        (format!("http://{address}"), server)
+    }
+
+    #[tokio::test]
+    async fn test_resolve_identity_worldid_accepts_verified_proof() {
+        let (url, server) = worldid_server("200 OK", r#"{"success":true}"#).await;
+        let state = mock_app_state("app_12345", &url);
+        let nullifier = format!("0x{}", "a".repeat(64));
+        let req = worldid_request(
+            "alice",
+            &nullifier,
+            &format!("0x{}", "b".repeat(64)),
+            "0xproof",
+        );
+
+        let res = resolve_identity_handler(State(state), Query(req))
+            .await
+            .into_response();
+        server.await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(parsed["proof_of_personhood"], true);
+        assert_eq!(parsed["address"], nullifier);
+    }
+
+    #[tokio::test]
+    async fn test_resolve_identity_worldid_rejects_invalid_proof() {
+        let (url, server) = worldid_server("400 Bad Request", r#"{"success":false}"#).await;
+        let state = mock_app_state("app_12345", &url);
+        let req = worldid_request(
+            "alice",
+            &format!("0x{}", "a".repeat(64)),
+            &format!("0x{}", "b".repeat(64)),
+            "0xproof",
+        );
+
+        let res = resolve_identity_handler(State(state), Query(req))
+            .await
+            .into_response();
+        server.await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
     }
 }
