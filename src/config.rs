@@ -132,6 +132,7 @@ pub struct Config {
     pub erp_attestation_trusted_keys: HashMap<String, String>,
     pub rust_log: String,
     pub worldid_app_id: String,
+    pub worldid_api_url: String,
     pub zkml_vks: HashMap<String, String>,
     pub bitvm_groth16_trusted_registry: Option<BitvmGroth16TrustedRegistryConfig>,
     pub admin_api_token: Option<String>,
@@ -160,6 +161,7 @@ impl fmt::Debug for Config {
             .field("erp_attestation_trusted_keys", &"<redacted>")
             .field("rust_log", &self.rust_log)
             .field("worldid_app_id", &self.worldid_app_id)
+            .field("worldid_api_url", &self.worldid_api_url)
             .field("zkml_vks", &"<redacted>")
             .field(
                 "bitvm_groth16_trusted_registry",
@@ -214,6 +216,7 @@ impl Config {
             erp_attestation_trusted_keys: HashMap::new(),
             rust_log: "info".to_string(),
             worldid_app_id: "".to_string(),
+            worldid_api_url: "https://developer.worldcoin.org".to_string(),
             zkml_vks: HashMap::new(),
             bitvm_groth16_trusted_registry: None,
             admin_api_token: None,
@@ -344,6 +347,8 @@ impl Config {
         };
 
         let worldid_app_id = env::var("WORLDID_APP_ID").unwrap_or_default();
+        let worldid_api_url = env::var("WORLDID_API_URL")
+            .unwrap_or_else(|_| "https://developer.worldcoin.org".to_string());
 
         let otel_exporter_otlp_endpoint = env::var("OTEL_EXPORTER_OTLP_ENDPOINT")
             .ok()
@@ -413,6 +418,7 @@ impl Config {
             erp_attestation_trusted_keys,
             rust_log,
             worldid_app_id,
+            worldid_api_url,
             zkml_vks,
             bitvm_groth16_trusted_registry,
             admin_api_token,
@@ -508,6 +514,7 @@ mod tests {
             "secret1"
         );
         assert_eq!(config.worldid_app_id, "app123");
+        assert_eq!(config.worldid_api_url, "https://developer.worldcoin.org");
         assert_eq!(config.zkml_vks.get("ZKML_VK_B64_MODEL1").unwrap(), "vk123");
     }
 }
