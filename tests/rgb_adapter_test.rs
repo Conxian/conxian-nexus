@@ -59,7 +59,7 @@ async fn test_rgb_contract_lookup_shadow_mode() {
         "rgb:test123_nia_long_enough_id_for_validation"
     );
     assert_eq!(json["mode"], "shadow");
-    assert_eq!(json["status"], "verified");
+    assert_eq!(json["status"], "shadow");
 }
 
 #[tokio::test]

@@ -28,8 +28,9 @@ Please include:
 
 ## What to expect
 
-- acknowledgement target: 24 to 48 hours
-- coordinated remediation and disclosure
+- acknowledgement target: 3 business days; triage target: 10 business days
+- best-effort remediation with no guaranteed SLA
+- coordinated disclosure
 - public credit after remediation unless anonymity is requested
 
 ## Security expectations
