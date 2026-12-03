@@ -1,0 +1,183 @@
+name: Deploy to DigitalOcean App Platform
+
+# nexus.conxian.org is served by the App Platform app `conxian-nexus-v2`, which builds from
+# this repository's `main`. Until now nothing in the repository deployed it: the live
+# deployment was produced by an out-of-band "app spec updated" event on 2026-12-01, so the
+# service had no deploy path and therefore no deployment evidence (business#2404).
+#
+# This is dispatch-only on purpose. The repository holds no `DIGITAL_OCEAN_API_KEY`, so a
+# push trigger would turn every promotion to `main` red for a missing secret. Add the secret,
+# confirm one manual run, and only then add the `push` trigger.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  # `contents: write` is only for publishing the deployment manifest to the
+  # `deployment-manifests` branch. The deploy itself needs no write access.
+  contents: write
+
+concurrency:
+  group: deploy-nexus
+  cancel-in-progress: false
+
+env:
+  DO_APP_ID: f344a9c0-9a69-40bc-b407-5f6fe0a237a2
+  HEALTH_URL: https://nexus.conxian.org/health
+
+jobs:
+  deploy:
+    name: Deploy, verify and record
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Require the App Platform credential
+        env:
+          DO_API_TOKEN: ${{ secrets.DIGITAL_OCEAN_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${DO_API_TOKEN}" ]; then
+            echo "::error::DIGITAL_OCEAN_API_KEY is not configured for this repository." >&2
+            echo "::error::Until it exists this workflow cannot deploy, and it will not report one." >&2
+            exit 1
+          fi
+
+      - name: Trigger the App Platform deployment
+        id: trigger
+        env:
+          DO_API_TOKEN: ${{ secrets.DIGITAL_OCEAN_API_KEY }}
+        run: |
+          set -euo pipefail
+          response=$(curl -sS --fail-with-body -X POST \
+            -H "Authorization: Bearer ${DO_API_TOKEN}" \
+            -H "Content-Type: application/json" \
+            "https://api.digitalocean.com/v2/apps/${DO_APP_ID}/deployments" \
+            -d '{"force_build": true}')
+          deployment_id=$(printf '%s' "${response}" \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["deployment"]["id"])')
+          if [ -z "${deployment_id}" ]; then
+            echo "::error::the App Platform response carried no deployment id"
+            exit 1
+          fi
+          echo "deployment-id=${deployment_id}" >> "${GITHUB_OUTPUT}"
+          echo "deployment ${deployment_id} requested"
+
+      - name: Wait for the deployment to become active
+        env:
+          DO_API_TOKEN: ${{ secrets.DIGITAL_OCEAN_API_KEY }}
+          DEPLOYMENT_ID: ${{ steps.trigger.outputs.deployment-id }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 60); do
+            phase=$(curl -fsS -H "Authorization: Bearer ${DO_API_TOKEN}" \
+              "https://api.digitalocean.com/v2/apps/${DO_APP_ID}/deployments/${DEPLOYMENT_ID}" \
+              | python3 -c 'import json,sys; print(json.load(sys.stdin)["deployment"]["phase"])')
+            echo "deployment ${DEPLOYMENT_ID} phase: ${phase} (${i}/60)"
+            case "${phase}" in
+              ACTIVE) echo "deployment active"; exit 0 ;;
+              ERROR|CANCELED|SUPERSEDED)
+                echo "::error::deployment ended: ${phase}"; exit 1 ;;
+            esac
+            sleep 10
+          done
+          echo "::error::deployment did not finish in 10 minutes"
+          exit 1
+
+      # The strongest identity available here. A 200 from the health endpoint proves *a*
+      # nexus is running; this proves the platform built the commit this run intended. It is
+      # also what makes the recorded commitSha an observation rather than a restatement of
+      # what we asked for.
+      - name: Confirm the platform built the expected commit
+        env:
+          DO_API_TOKEN: ${{ secrets.DIGITAL_OCEAN_API_KEY }}
+          DEPLOYMENT_ID: ${{ steps.trigger.outputs.deployment-id }}
+        run: |
+          set -euo pipefail
+          built=$(curl -fsS -H "Authorization: Bearer ${DO_API_TOKEN}" \
+            "https://api.digitalocean.com/v2/apps/${DO_APP_ID}/deployments/${DEPLOYMENT_ID}" \
+            | python3 -c '
+          import json, sys
+          dep = json.load(sys.stdin)["deployment"]
+          print(next((s.get("source_commit_hash", "") for s in dep.get("services", [])
+                      if s.get("name") == "nexus"), ""))
+          ')
+          echo "platform built: ${built}"
+          echo "this run:       ${GITHUB_SHA}"
+          if [ -z "${built}" ]; then
+            echo "::error::the platform reported no source commit for the nexus component"
+            exit 1
+          fi
+          if [ "${built}" != "${GITHUB_SHA}" ]; then
+            echo "::error::the platform built ${built}, not ${GITHUB_SHA}"
+            exit 1
+          fi
+
+      - name: Assert the live service reports healthy
+        run: |
+          set -euo pipefail
+          body=$(curl -fsS --max-time 20 "${HEALTH_URL}") || {
+            echo "::error::${HEALTH_URL} did not answer"; exit 1; }
+          printf '%s' "${body}" | python3 -c '
+          import json, sys
+          doc = json.load(sys.stdin)
+          status, service = doc.get("status"), doc.get("service")
+          if status != "ok":
+              raise SystemExit("status is %r, not ok" % (status,))
+          if service != "conxian-nexus":
+              raise SystemExit("service identifies as %r" % (service,))
+          print("health ok, identity conxian-nexus, version", doc.get("version"))
+          '
+
+      - name: Checkout the deployed commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Read the crate version
+        id: version
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ -z "${version}" ]; then echo "::error::no version in Cargo.toml"; exit 1; fi
+          echo "value=${version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Archive the deployed tree
+        id: archive
+        run: |
+          set -euo pipefail
+          git archive --format=tar HEAD > "${RUNNER_TEMP}/nexus.tar"
+          echo "path=${RUNNER_TEMP}/nexus.tar" >> "${GITHUB_OUTPUT}"
+
+      # The artifact is a container image built on the platform, and App Platform does not
+      # expose its digest. The digest recorded here therefore covers the source archive the
+      # platform built from, and the reference says so rather than implying otherwise.
+      - name: Emit the deployment manifest and verification result
+        uses: Conxian/.github/actions/emit-deployment-manifest@25214fcf4f1b09b056fda5b840b1f587a3617280
+        with:
+          repo: ${{ github.repository }}
+          service: nexus
+          version: ${{ steps.version.outputs.value }}
+          commit-sha: ${{ github.sha }}
+          trigger: manual
+          artifact: ${{ steps.archive.outputs.path }}
+          artifact-type: docker-image
+          artifact-name: conxian-nexus
+          artifact-reference: "digitalocean-app ${{ env.DO_APP_ID }} deployment ${{ steps.trigger.outputs.deployment-id }} built-from ${{ github.sha }}; checksum covers the source archive, not the image (the platform exposes no image digest)"
+          checks: |
+            deploy-active=passed
+            platform-built-expected-commit=passed
+            health-ok=passed
+          evidence-uri: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+      # Publishing to a branch of this public repository lets the consumer read the record
+      # anonymously: `conxian-business` holds no credential for this repository.
+      - name: Publish the manifest to the deployment-manifests branch
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan deployment-manifests-publish
+          git rm -rf . --quiet
+          mkdir -p manifests
+          cp "${RUNNER_TEMP}"/manifests/*.json manifests/
+          git add manifests
+          git commit --quiet -m "deployment manifest: nexus ${GITHUB_SHA}"
+          git push --force origin HEAD:deployment-manifests
