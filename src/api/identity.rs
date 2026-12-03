@@ -40,6 +40,45 @@ fn is_worldid_hex(value: &str) -> bool {
     hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// A BNS or ENS label is alphanumeric plus `-`, `_` and `.`. Anything else —
+/// path separators, `?`, `#`, `@`, control characters — would let a caller
+/// retarget the outbound lookup, so the name is rejected before any URL is
+/// built.
+fn is_resolvable_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// Joins `base` with `prefix` segments and the caller-supplied `name`, encoding
+/// the name as a single path segment so it cannot escape the intended path.
+fn lookup_url(base: &str, prefix: &[&str], name: &str) -> Option<url::Url> {
+    let mut url = url::Url::parse(base).ok()?;
+    {
+        let mut segments = url.path_segments_mut().ok()?;
+        segments.pop_if_empty();
+        for segment in prefix {
+            segments.push(segment);
+        }
+        segments.push(name);
+    }
+    Some(url)
+}
+
+fn identity_error(status: StatusCode, protocol: String) -> axum::response::Response {
+    (
+        status,
+        Json(IdentityResolveResponse {
+            address: String::new(),
+            protocol,
+            proof_of_personhood: false,
+        }),
+    )
+        .into_response()
+}
+
 pub async fn resolve_identity_handler(
     State(state): State<AppState>,
     Query(payload): Query<IdentityResolveRequest>,
@@ -52,12 +91,17 @@ pub async fn resolve_identity_handler(
 
     match payload.protocol.as_str() {
         "BNS" => {
-            let stacks_api_base = &state.config.stacks_node_rpc_url;
-            let url = format!(
-                "{}/v1/names/{}",
-                stacks_api_base.trim_end_matches('/'),
-                payload.name
-            );
+            if !is_resolvable_name(&payload.name) {
+                return identity_error(StatusCode::BAD_REQUEST, payload.protocol);
+            }
+            let Some(url) = lookup_url(
+                &state.config.stacks_node_rpc_url,
+                &["v1", "names"],
+                &payload.name,
+            ) else {
+                tracing::warn!("BNS lookup base URL is not a valid absolute URL");
+                return identity_error(StatusCode::BAD_GATEWAY, payload.protocol);
+            };
 
             let resp = match state.http_client.get(url).send().await {
                 Ok(resp) => resp,
@@ -126,8 +170,17 @@ pub async fn resolve_identity_handler(
                 .into_response()
         }
         "ENS" => {
-            let url = format!("https://api.ensideas.com/v1/resolve/{}", payload.name);
-            let resp = match state.http_client.get(&url).send().await {
+            if !is_resolvable_name(&payload.name) {
+                return identity_error(StatusCode::BAD_REQUEST, payload.protocol);
+            }
+            let Some(url) = lookup_url(
+                "https://api.ensideas.com",
+                &["v1", "resolve"],
+                &payload.name,
+            ) else {
+                return identity_error(StatusCode::BAD_GATEWAY, payload.protocol);
+            };
+            let resp = match state.http_client.get(url).send().await {
                 Ok(r) => r,
                 Err(err) => {
                     tracing::warn!(error = %err, "ENS resolution failed");
@@ -480,6 +533,41 @@ mod tests {
             .await
             .into_response();
         assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn test_resolve_identity_rejects_unresolvable_names() {
+        for name in ["../admin", "a/b", "a?x=1", "a#frag", "a@evil.test", "a\nb", ""] {
+            for protocol in ["BNS", "ENS"] {
+                let state = mock_app_state("", "https://developer.worldcoin.org");
+                let req = IdentityResolveRequest {
+                    name: name.to_string(),
+                    protocol: protocol.to_string(),
+                    nullifier_hash: None,
+                    merkle_root: None,
+                    proof: None,
+                    verification_level: None,
+                    action: None,
+                    signal: None,
+                };
+
+                let res = resolve_identity_handler(State(state), Query(req))
+                    .await
+                    .into_response();
+                assert_eq!(
+                    res.status(),
+                    StatusCode::BAD_REQUEST,
+                    "{protocol} accepted {name:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn lookup_url_keeps_the_name_in_one_segment() {
+        let url = lookup_url("https://stacks.example/api/", &["v1", "names"], "alice.btc")
+            .expect("valid base");
+        assert_eq!(url.as_str(), "https://stacks.example/api/v1/names/alice.btc");
     }
 
     async fn worldid_server(status: &str, body: &str) -> (String, tokio::task::JoinHandle<()>) {
