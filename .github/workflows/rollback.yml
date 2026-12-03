@@ -1,0 +1,102 @@
+name: Rollback
+
+# The rollback path SOP-05 requires, next to the deploy that records the manifest.
+#
+# The platform pins an app to a rollback by default, which blocks every later deployment
+# until the rollback is committed or reverted. The action sends skip_pin unless `pin` is
+# passed deliberately, so a rollback does not quietly disable this repository's pipeline.
+#
+# The rollback is recorded as a deployment too: it is the code the service is now running,
+# so leaving it out would make the deployment evidence stale the moment it is used.
+
+on:
+  workflow_dispatch:
+    inputs:
+      deployment-id:
+        description: 'Target deployment id (default: the deployment the active one replaced)'
+        required: false
+        default: ''
+      pin:
+        description: 'Pin the app to the rollback. Blocks future deploys until committed or reverted.'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  # `contents: write` is only for publishing the deployment manifest.
+  contents: write
+
+concurrency:
+  group: rollback-nexus
+  cancel-in-progress: false
+
+env:
+  DO_APP_ID: f344a9c0-9a69-40bc-b407-5f6fe0a237a2
+
+jobs:
+  rollback:
+    name: Roll back, verify and record
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Roll back
+        id: rollback
+        uses: Conxian/.github/actions/rollback-app-platform@0e3a6b44ef0433262866595f7704959d477acf38
+        with:
+          app-id: ${{ env.DO_APP_ID }}
+          api-token: ${{ secrets.DIGITAL_OCEAN_API_KEY }}
+          deployment-id: ${{ inputs.deployment-id }}
+          component: nexus
+          health-url: https://nexus.conxian.org/health
+          expect-service: conxian-nexus
+          pin: ${{ inputs.pin }}
+
+      - name: Checkout the rolled-back commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.rollback.outputs.commit-sha }}
+
+      - name: Read the version
+        id: version
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ -z "${version}" ]; then echo "::error::no version found"; exit 1; fi
+          echo "value=${version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Archive the rolled-back tree
+        id: archive
+        run: |
+          set -euo pipefail
+          git archive --format=tar HEAD > "${RUNNER_TEMP}/nexus.tar"
+          echo "path=${RUNNER_TEMP}/nexus.tar" >> "${GITHUB_OUTPUT}"
+
+      - name: Emit the deployment manifest and verification result
+        uses: Conxian/.github/actions/emit-deployment-manifest@25214fcf4f1b09b056fda5b840b1f587a3617280
+        with:
+          repo: ${{ github.repository }}
+          service: nexus
+          version: ${{ steps.version.outputs.value }}
+          commit-sha: ${{ steps.rollback.outputs.commit-sha }}
+          trigger: manual
+          artifact: ${{ steps.archive.outputs.path }}
+          artifact-type: docker-image
+          artifact-name: conxian-nexus
+          artifact-reference: "rollback to deployment ${{ steps.rollback.outputs.target-deployment-id }} via ${{ steps.rollback.outputs.deployment-id }}; checksum covers the source archive"
+          checks: |
+            rollback-active=passed
+            live-identity=passed
+          evidence-uri: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+      - name: Publish the manifest to the deployment-manifests branch
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan deployment-manifests-publish
+          git rm -rf . --quiet
+          mkdir -p manifests
+          cp "${RUNNER_TEMP}"/manifests/*.json manifests/
+          git add manifests
+          git commit --quiet -m "deployment manifest: nexus rollback to ${{ steps.rollback.outputs.target-deployment-id }}"
+          git push --force origin HEAD:deployment-manifests
