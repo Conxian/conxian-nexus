@@ -537,7 +537,15 @@ mod tests {
 
     #[tokio::test]
     async fn test_resolve_identity_rejects_unresolvable_names() {
-        for name in ["../admin", "a/b", "a?x=1", "a#frag", "a@evil.test", "a\nb", ""] {
+        for name in [
+            "../admin",
+            "a/b",
+            "a?x=1",
+            "a#frag",
+            "a@evil.test",
+            "a\nb",
+            "",
+        ] {
             for protocol in ["BNS", "ENS"] {
                 let state = mock_app_state("", "https://developer.worldcoin.org");
                 let req = IdentityResolveRequest {
@@ -567,7 +575,10 @@ mod tests {
     fn lookup_url_keeps_the_name_in_one_segment() {
         let url = lookup_url("https://stacks.example/api/", &["v1", "names"], "alice.btc")
             .expect("valid base");
-        assert_eq!(url.as_str(), "https://stacks.example/api/v1/names/alice.btc");
+        assert_eq!(
+            url.as_str(),
+            "https://stacks.example/api/v1/names/alice.btc"
+        );
     }
 
     async fn worldid_server(status: &str, body: &str) -> (String, tokio::task::JoinHandle<()>) {
