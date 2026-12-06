@@ -9,6 +9,7 @@ use chrono::Utc;
 use hmac::{Hmac, KeyInit, Mac};
 use lib_conxian_core::billing::nexus::SubscriptionTier as CanonicalSubscriptionTier;
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
@@ -230,8 +231,15 @@ pub struct AutonomousSlaScorecardResponse {
 /// Reachability alone cannot establish uptime, live yield or permission to rebalance.
 pub async fn get_sla_scorecard_handler(
     State(_state): State<AppState>,
-) -> Result<Json<AutonomousSlaScorecardResponse>, StatusCode> {
-    Err(StatusCode::SERVICE_UNAVAILABLE)
+) -> Result<Json<AutonomousSlaScorecardResponse>, (StatusCode, Json<Value>)> {
+    Err((
+        StatusCode::NOT_IMPLEMENTED,
+        Json(json!({
+            "error": "not_implemented",
+            "capability": "sla_scorecard",
+            "tracking": "Conxian/conxian-nexus#707"
+        })),
+    ))
 }
 
 fn determine_grace_status(now: i64, grace_start: i64, roll: f32) -> GraceStatus {
@@ -899,6 +907,8 @@ mod tests {
         )
         .await
         .expect("unqualified diagnostics must not wait for storage");
-        assert_eq!(result.unwrap_err(), StatusCode::SERVICE_UNAVAILABLE);
+        let (status, body) = result.unwrap_err();
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(body.0["error"], "not_implemented");
     }
 }
