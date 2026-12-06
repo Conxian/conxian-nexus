@@ -404,12 +404,16 @@ jobs:
 
           # Bounded so a hung check cannot hold a runner indefinitely. Exit 124 means
           # the watch was cut off, not that a check failed.
+          #
+          # Watch only required checks. This job's own check, "Create immutable
+          # promotion candidate", is reported on the PR but can never complete
+          # while this step is running; watching all checks is a self-deadlock.
           WATCH_BUDGET_SECONDS=3600
           WATCH_RC=0
-          timeout "${WATCH_BUDGET_SECONDS}" gh pr checks "$PR_NUMBER" --repo "${{ github.repository }}" --watch --interval 30 || WATCH_RC=$?
+          timeout "${WATCH_BUDGET_SECONDS}" gh pr checks "$PR_NUMBER" --repo "${{ github.repository }}" --required --watch --interval 30 || WATCH_RC=$?
           if [ "${WATCH_RC}" -eq 124 ]; then
             echo "::error::Checks did not finish within ${WATCH_BUDGET_SECONDS}s on promotion PR #${PR_NUMBER}; leaving it open."
-            gh pr checks "$PR_NUMBER" --repo "${{ github.repository }}" || true
+            gh pr checks "$PR_NUMBER" --repo "${{ github.repository }}" --required || true
             exit 1
           fi
 
@@ -419,7 +423,7 @@ jobs:
           echo "::notice::Attempting merge of promotion PR #${PR_NUMBER} (--admin bypasses review only)..."
           if ! gh pr merge "$PR_NUMBER" --repo "${{ github.repository }}" --merge --admin --subject "$SUBJECT" 2>/tmp/promo-merge.err; then
             cat /tmp/promo-merge.err >&2 || true
-            gh pr checks "$PR_NUMBER" --repo "${{ github.repository }}" || true
+            gh pr checks "$PR_NUMBER" --repo "${{ github.repository }}" --required || true
             echo "::error::Merge was refused on promotion PR #${PR_NUMBER}; it is left open with its evidence."
             exit 1
           fi
