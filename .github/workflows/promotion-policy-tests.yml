@@ -1,18 +1,13 @@
 name: Promotion policy regression tests
 
 on:
+  # This job is a required status check, so it must report on every pull
+  # request. A path filter would leave the required context missing on PRs
+  # that do not touch promotion files and block them forever.
   pull_request:
     branches: [dev, staged, main]
-    paths:
-      - 'scripts/branch_promotion_policy.py'
-      - 'scripts/tests/*promotion*.py'
-      - '.github/workflows/*promotion*'
   push:
     branches: [dev, staged, main]
-    paths:
-      - 'scripts/branch_promotion_policy.py'
-      - 'scripts/tests/*promotion*.py'
-      - '.github/workflows/*promotion*'
 
 permissions:
   contents: read
