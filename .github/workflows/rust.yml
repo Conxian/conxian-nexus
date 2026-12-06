@@ -6,6 +6,13 @@ on:
   pull_request:
     branches: [ "main", "staged", "dev" ]
 
+# A promotion produces a PR run plus a push run on staged and another on main.
+# Without cancellation every superseded run is billed to completion; this suite
+# is the largest single consumer of runner minutes in the estate.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -108,6 +115,29 @@ jobs:
       with:
         toolchain: "1.100.0"
         components: clippy, rustfmt
+    # actions/cache rather than a Rust-specific cache action: this repository's
+    # dependency-review denies LGPL-3.0 and Swatinem/rust-cache is LGPL-3.0.
+    #
+    # `target` is cached here even though license-governance.yml deliberately does
+    # not cache the binaries it executes. The difference is scope, not squeamishness:
+    # GitHub scopes a cache written on a pull_request ref to that ref, so a PR can
+    # only poison its own cache and never `main`'s, and a PR that wanted to fake a
+    # passing build already controls the source it is building. The licence job is
+    # different because it *executes* third-party binaries as the gate itself.
+    #
+    # The key includes rust-toolchain.toml so a toolchain bump invalidates it.
+    # AGENTS.md requires every gate that pins the toolchain to move with it, and a
+    # cache key is now one of those gates.
+    - name: Cache Rust build
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          target
+        key: ${{ runner.os }}-cargo-${{ hashFiles('rust-toolchain.toml', '**/Cargo.lock') }}
+        restore-keys: |
+          ${{ runner.os }}-cargo-
     - name: Run rustfmt check
       run: cargo fmt --all -- --check
     - name: Run clippy
