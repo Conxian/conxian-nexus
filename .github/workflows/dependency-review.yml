@@ -13,14 +13,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pull-requests: write
+      pull-requests: read
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - name: Run Dependency Review
-        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
-        with:
-          fail-on-severity: critical
-          deny-licenses: GPL-2.0, GPL-3.0, LGPL-2.1, LGPL-3.0, AGPL-3.0
-          base-ref: ${{ github.event.pull_request.base.sha }}
-          head-ref: ${{ github.event.pull_request.head.sha }}
+      # One definition of the policy, in Conxian/.github/actions/dependency-review.
+      # Do not copy fail-on-severity or deny-licenses back into this file.
+      - name: Dependency Review
+        uses: Conxian/.github/actions/dependency-review@b4a2fac440b72fb9c20861df7489e937a9b47326

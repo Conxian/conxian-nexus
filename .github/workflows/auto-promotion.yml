@@ -5,7 +5,7 @@ on:
     branches: [dev, staged]
   schedule:
     # Hourly dwell re-check: promotes staged -> main once the minimum soak is met.
-    - cron: '0 * * * *'
+    - cron: '0 */6 * * *'
   workflow_dispatch:
     inputs:
       source_branch:
@@ -338,7 +338,7 @@ jobs:
             exit 1
           fi
 
-      - name: Drive promotion PR to merge (auto-merge once checks green)
+      - name: Wait for checks, then merge the promotion PR
         if: steps.details.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ secrets.ORG_RECONCILE_PAT }}
@@ -377,31 +377,54 @@ jobs:
             exit 1
           fi
 
-          # Drive the PR to merge using GitHub's own merge endpoint as the
-          # authority. `gh pr merge --admin` still enforces the required status
-          # checks (admin bypasses only the review requirement), so it can never
-          # merge while a check is red. Retry until it succeeds, abort early if a
-          # check is failing, and give up after ~25 minutes (covers slow CodeQL).
           SUBJECT="Promotion (#${PR_NUMBER})"
-          echo "::notice::Driving promotion PR #${PR_NUMBER} to merge (checks enforced by GitHub; --admin bypasses review only)..."
-          for attempt in $(seq 1 50); do
-            if gh pr merge "$PR_NUMBER" --repo "${{ github.repository }}" --merge --admin --subject "$SUBJECT" 2>/tmp/promo-merge.err; then
-              echo "::notice::Merged promotion PR #${PR_NUMBER}."
-              exit 0
-            fi
-            FAILED=$(gh pr checks "$PR_NUMBER" --repo "${{ github.repository }}" --json bucket 2>/dev/null | jq '[.[] | select(.bucket=="fail" or .bucket=="cancel")] | length' 2>/dev/null || echo 0)
-            if [ "${FAILED:-0}" -gt 0 ]; then
-              gh pr checks "$PR_NUMBER" --repo "${{ github.repository }}" || true
-              echo "::error::A check is failing on promotion PR #${PR_NUMBER}; leaving it open for investigation."
-              exit 1
-            fi
-            if [ $((attempt % 4)) -eq 0 ]; then
-              echo "::notice::PR #${PR_NUMBER} not mergeable yet (attempt ${attempt}/50); required checks still running."
-            fi
-            sleep 30
+
+          # Wait for the checks to finish, then merge once.
+          #
+          # This used to call `gh pr merge` every 30s for up to 50 attempts: 25
+          # minutes of a runner sleeping, against a fixed wall clock. The required
+          # suite here runs ~17-20 minutes before queue time, so the cap was
+          # regularly reached, the run went red, and the candidate needed a manual
+          # merge. Watching the checks means the merge is attempted when they are
+          # actually finished, and no merge attempt is wasted while they run.
+          #
+          # Native auto-merge cannot replace this: `main` requires one approving
+          # review with CODEOWNERS (ruleset 19543903) and no reviewer exists in a
+          # zero-touch lane, so enablePullRequestAutoMerge would wait forever. The
+          # merge has to use the OrganizationAdmin bypass, and GitHub only accepts
+          # that once the pull request is actually mergeable -- hence wait, then merge.
+          echo "::notice::Waiting for checks on promotion PR #${PR_NUMBER} before merging..."
+          # Checks register a few seconds after PR creation; without this the watch
+          # can return immediately having seen an empty rollup.
+          for _ in $(seq 1 20); do
+            ROLLUP=$(gh pr view "$PR_NUMBER" --repo "${{ github.repository }}" --json statusCheckRollup --jq '(.statusCheckRollup // []) | length' 2>/dev/null || echo 0)
+            if [ "${ROLLUP:-0}" -gt 0 ]; then break; fi
+            sleep 15
           done
-          echo "::error::Timed out driving promotion PR #${PR_NUMBER} to merge; it is ready with complete evidence."
-          exit 1
+
+          # Bounded so a hung check cannot hold a runner indefinitely. Exit 124 means
+          # the watch was cut off, not that a check failed.
+          WATCH_BUDGET_SECONDS=3600
+          WATCH_RC=0
+          timeout "${WATCH_BUDGET_SECONDS}" gh pr checks "$PR_NUMBER" --repo "${{ github.repository }}" --watch --interval 30 || WATCH_RC=$?
+          if [ "${WATCH_RC}" -eq 124 ]; then
+            echo "::error::Checks did not finish within ${WATCH_BUDGET_SECONDS}s on promotion PR #${PR_NUMBER}; leaving it open."
+            gh pr checks "$PR_NUMBER" --repo "${{ github.repository }}" || true
+            exit 1
+          fi
+
+          # Do not interpret the watch exit code: GitHub is the authority on which
+          # checks are required. `--admin` still enforces them, so a required failure
+          # is refused here and an optional failure cannot cause a bad merge.
+          echo "::notice::Attempting merge of promotion PR #${PR_NUMBER} (--admin bypasses review only)..."
+          if ! gh pr merge "$PR_NUMBER" --repo "${{ github.repository }}" --merge --admin --subject "$SUBJECT" 2>/tmp/promo-merge.err; then
+            cat /tmp/promo-merge.err >&2 || true
+            gh pr checks "$PR_NUMBER" --repo "${{ github.repository }}" || true
+            echo "::error::Merge was refused on promotion PR #${PR_NUMBER}; it is left open with its evidence."
+            exit 1
+          fi
+          echo "::notice::Merged promotion PR #${PR_NUMBER}."
+          exit 0
 
       - name: Report nothing to promote
         if: steps.details.outputs.skip == 'true'

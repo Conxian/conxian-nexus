@@ -11,6 +11,7 @@ use axum::{
     Json,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use sqlx::Row;
 
 #[derive(Debug, Deserialize)]
@@ -173,8 +174,15 @@ pub async fn get_metrics_handler(
 /// A database row or an unavailable database must not imply a live score or valuation.
 pub async fn get_wps_scoring_handler(
     State(_state): State<AppState>,
-) -> Result<Json<MultiDimensionalWpsResponse>, StatusCode> {
-    Err(StatusCode::SERVICE_UNAVAILABLE)
+) -> Result<Json<MultiDimensionalWpsResponse>, (StatusCode, Json<Value>)> {
+    Err((
+        StatusCode::NOT_IMPLEMENTED,
+        Json(json!({
+            "error": "not_implemented",
+            "capability": "wps_scoring",
+            "tracking": "Conxian/conxian-nexus#707"
+        })),
+    ))
 }
 
 #[cfg(test)]
@@ -250,6 +258,8 @@ mod tests {
         )
         .await
         .expect("unqualified diagnostics must not wait for storage");
-        assert_eq!(result.unwrap_err(), StatusCode::SERVICE_UNAVAILABLE);
+        let (status, body) = result.unwrap_err();
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(body.0["error"], "not_implemented");
     }
 }
