@@ -394,11 +394,13 @@ jobs:
           # merge has to use the OrganizationAdmin bypass, and GitHub only accepts
           # that once the pull request is actually mergeable -- hence wait, then merge.
           echo "::notice::Waiting for checks on promotion PR #${PR_NUMBER} before merging..."
-          # Checks register a few seconds after PR creation; without this the watch
-          # can return immediately having seen an empty rollup.
+          # Wait for the required-check rollup to register. This job's own check
+          # appears immediately, so counting all checks would not prove the
+          # required contexts exist yet and could let the watch exit with
+          # "no required checks reported" before they appear.
           for _ in $(seq 1 20); do
-            ROLLUP=$(gh pr view "$PR_NUMBER" --repo "${{ github.repository }}" --json statusCheckRollup --jq '(.statusCheckRollup // []) | length' 2>/dev/null || echo 0)
-            if [ "${ROLLUP:-0}" -gt 0 ]; then break; fi
+            REQUIRED_COUNT=$(gh pr checks "$PR_NUMBER" --repo "${{ github.repository }}" --required --json name 2>/dev/null | jq 'length' 2>/dev/null || echo 0)
+            if [ "${REQUIRED_COUNT:-0}" -gt 0 ]; then break; fi
             sleep 15
           done
 
