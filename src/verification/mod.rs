@@ -9,6 +9,7 @@
 pub mod frost;
 pub mod op_cat;
 pub mod proof_envelope;
+pub mod stark;
 pub mod x402;
 pub mod zkcp;
 pub mod zkm;
@@ -22,6 +23,12 @@ pub use op_cat::{OpCatCovenantPayload, OpCatCovenantVerifier, OpCatError, OP_CAT
 pub use proof_envelope::{
     ProofEnvelopeError, ProofEnvelopePayload, ProofEnvelopeResponse, ProofEnvelopeVerifier,
     ProofSystem, PROOF_ENVELOPE_VERIFIER_ID,
+};
+pub use stark::{
+    validate_envelope as validate_stark_envelope, verify_stark_proof, StarkError,
+    StarkProofBackend, StarkProofSystem, StarkVerificationPayload, StarkVerificationReceipt,
+    StarknetNetwork, StarknetPublicValues, UnavailableStarkBackend, ValidatedStarkProof,
+    STARK_ENVELOPE_VERSION,
 };
 pub use x402::{
     X402Error, X402PaymentPayload, X402PaymentVerifier, X402VerificationResponse, X402_VERIFIER_ID,
