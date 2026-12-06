@@ -13,6 +13,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "auto-promotion.yml"
+POLICY_TESTS = ROOT / ".github" / "workflows" / "promotion-policy-tests.yml"
 
 
 class PromotionWorkflowWatchTests(unittest.TestCase):
@@ -43,6 +44,15 @@ class PromotionWorkflowWatchTests(unittest.TestCase):
             r"statusCheckRollup",
             "counting statusCheckRollup includes the job's own check",
         )
+
+    def test_required_regression_check_runs_on_every_pr(self):
+        text = POLICY_TESTS.read_text(encoding="utf-8")
+        self.assertNotIn(
+            "paths:",
+            text,
+            "a path filter would leave the required regression check missing",
+        )
+        self.assertIn("pull_request:", text)
 
 
 if __name__ == "__main__":
