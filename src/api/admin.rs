@@ -6,40 +6,20 @@ use crate::storage::admin_workflows::{
 use axum::{
     extract::{Path, Query, State},
     http::{header, HeaderMap, StatusCode},
-    response::{Html, IntoResponse, Response},
+    response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
 use k256::ecdsa::{signature::Verifier, Signature, VerifyingKey};
 use lib_conxian_core::deployment::{VerificationOutcome, VerificationResult};
-use rand::RngExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use uuid::Uuid;
 
 lazy_static::lazy_static! {
-    static ref REGISTRATIONS: Mutex<HashMap<String, RegistrationRecord>> = Mutex::new(HashMap::new());
     static ref CREDENTIALS: Mutex<HashMap<String, CredentialRecord>> = Mutex::new(HashMap::new());
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct RegistrationRecord {
-    registration_id: String,
-    registration_type: String,
-    claim_token_hash: String,
-    claim_view_token: String,
-    otp_hash: String,
-    otp_plaintext: String,
-    requested_credential_type: String,
-    credential: Option<String>,
-    pre_claim_scopes: Vec<String>,
-    post_claim_scopes: Vec<String>,
-    email: Option<String>,
-    claimed: bool,
-    claim_token_expires_at: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -47,11 +27,6 @@ struct CredentialRecord {
     registration_id: String,
     scopes: Vec<String>,
     revoked: bool,
-}
-
-#[derive(Deserialize)]
-struct ClaimViewQuery {
-    token: String,
 }
 
 #[derive(Serialize)]
@@ -118,30 +93,6 @@ pub struct AdminLoginRequest {
     pub second_approver: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct RegistrationRequest {
-    #[serde(rename = "type")]
-    registration_type: String,
-    #[serde(rename = "requested_credential_type")]
-    credential_type: String,
-    #[serde(default)]
-    scopes: Vec<String>,
-    #[serde(rename = "postClaimScopes", default)]
-    post_claim_scopes: Vec<String>,
-}
-
-#[derive(Deserialize)]
-struct ClaimRequest {
-    claim_token: String,
-    email: String,
-}
-
-#[derive(Deserialize)]
-struct ClaimCompleteRequest {
-    claim_token: String,
-    otp: String,
-}
-
 pub fn admin_routes(state: crate::api::rest::AppState) -> Router<crate::api::rest::AppState> {
     Router::new()
         .route("/login", post(login_handler))
@@ -167,51 +118,12 @@ pub fn admin_routes(state: crate::api::rest::AppState) -> Router<crate::api::res
         .with_state(state)
 }
 
-pub fn public_auth_md_routes(
-    state: crate::api::rest::AppState,
-) -> Router<crate::api::rest::AppState> {
-    Router::new()
-        .route("/auth.md", get(get_auth_md))
-        .route(
-            "/.well-known/oauth-protected-resource",
-            get(get_oauth_protected_resource_metadata),
-        )
-        .route(
-            "/.well-known/oauth-authorization-server",
-            get(get_oauth_authorization_server_metadata),
-        )
-        .route("/agent/auth", post(start_registration))
-        .route("/agent/auth/claim", post(start_claim))
-        .route("/agent/auth/claim/complete", post(complete_claim))
-        .route("/agent/auth/claim/view", get(view_claim_otp))
-        .with_state(state)
-}
-
 fn configured_admin_token(state: &crate::api::rest::AppState) -> Option<String> {
     state.config.admin_api_token.clone()
 }
 
-fn hash_value(value: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(value);
-    hex::encode(hasher.finalize())
-}
-
 fn issue_api_key() -> String {
     format!("nx_key_{}", Uuid::new_v4().simple())
-}
-
-fn issue_claim_token() -> String {
-    format!("nx_claim_{}", Uuid::new_v4().simple())
-}
-
-fn issue_claim_view_token() -> String {
-    format!("nx_cv_{}", Uuid::new_v4().simple())
-}
-
-fn issue_otp() -> String {
-    let n = rand::rng().random_range(0..1_000_000);
-    format!("{:06}", n)
 }
 
 fn service_base(headers: &HeaderMap) -> String {
@@ -1007,261 +919,6 @@ fn environment_record(name: &str) -> Value {
         "evidenceLevel": "unknown",
         "lastUpdated": current_timestamp(),
     })
-}
-
-async fn get_auth_md() -> impl IntoResponse {
-    let base = "http://localhost:3000";
-    Json(json!({
-        "issuer": base,
-        "registration_endpoint": format!("{}/agent/auth/register", base),
-        "claim_endpoint": format!("{}/agent/auth/claim", base),
-        "token_endpoint": format!("{}/agent/auth/token", base),
-        "jwks_uri": format!("{}/agent/auth/jwks", base),
-        "scopes_supported": ["api.read", "api.write", "admin.write"]
-    }))
-}
-
-async fn get_oauth_protected_resource_metadata(headers: HeaderMap) -> Json<Value> {
-    let base = service_base(&headers);
-    Json(json!({
-        "resource": base,
-        "resource_name": "Conxian Nexus",
-        "authorization_servers": [base]
-    }))
-}
-
-async fn get_oauth_authorization_server_metadata(headers: HeaderMap) -> Json<Value> {
-    let base = service_base(&headers);
-    Json(json!({
-        "issuer": base,
-        "registration_endpoint": format!("{}/agent/auth/register", base),
-        "token_endpoint": format!("{}/agent/auth/token", base),
-        "jwks_uri": format!("{}/agent/auth/jwks", base),
-        "scopes_supported": ["api.read", "api.write", "admin.write"]
-    }))
-}
-
-async fn start_registration(
-    State(_state): State<crate::api::rest::AppState>,
-    headers: HeaderMap,
-    Json(payload): Json<RegistrationRequest>,
-) -> Result<Json<Value>, Response> {
-    match payload.registration_type.as_str() {
-        "anonymous" | "identity_assertion" => {
-            let registration_id = format!("reg_{}", Uuid::new_v4().simple());
-            let claim_token = issue_claim_token();
-            let claim_view_token = issue_claim_view_token();
-            let otp_plaintext = issue_otp();
-
-            let base = service_base(&headers);
-            let post_claim_scopes = if payload.post_claim_scopes.is_empty() {
-                if payload.scopes.is_empty() {
-                    vec!["api.read".to_string(), "api.write".to_string()]
-                } else {
-                    payload.scopes.clone()
-                }
-            } else {
-                payload.post_claim_scopes.clone()
-            };
-
-            let credential = if payload.registration_type == "anonymous" {
-                Some(issue_api_key())
-            } else {
-                None
-            };
-
-            let record = RegistrationRecord {
-                registration_id: registration_id.clone(),
-                registration_type: payload.registration_type.clone(),
-                claim_token_hash: hash_value(&claim_token),
-                claim_view_token: claim_view_token.clone(),
-                otp_hash: hash_value(&otp_plaintext),
-                otp_plaintext,
-                requested_credential_type: payload.credential_type.clone(),
-                credential: credential.clone(),
-                pre_claim_scopes: payload.scopes,
-                post_claim_scopes: post_claim_scopes.clone(),
-                email: None,
-                claimed: false,
-                claim_token_expires_at: format!(
-                    "{}Z",
-                    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S")
-                ),
-            };
-
-            if let Some(cred) = &credential {
-                CREDENTIALS.lock().unwrap().insert(
-                    cred.clone(),
-                    CredentialRecord {
-                        registration_id: registration_id.clone(),
-                        scopes: vec!["api.read".to_string(), "api.write".to_string()],
-                        revoked: false,
-                    },
-                );
-            }
-
-            REGISTRATIONS
-                .lock()
-                .unwrap()
-                .insert(record.claim_token_hash.clone(), record.clone());
-
-            Ok(Json(json!({
-                "registration_id": registration_id,
-                "registration_type": "email-verification",
-                "claim_url": format!("{}/agent/auth/claim", base),
-                "claim_token": claim_token,
-                "claim_view_url": format!("{}/agent/auth/claim/view?token={}", base, claim_view_token),
-                "post_claim_scopes": post_claim_scopes,
-                "credential": credential
-            })))
-        }
-        _ => Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "unsupported_registration_type"})),
-        )
-            .into_response()),
-    }
-}
-
-async fn start_claim(
-    State(_state): State<crate::api::rest::AppState>,
-    Json(payload): Json<ClaimRequest>,
-) -> Result<Json<Value>, Response> {
-    let claim_hash = hash_value(&payload.claim_token);
-    let mut registrations = REGISTRATIONS.lock().unwrap();
-    let Some(record) = registrations.get_mut(&claim_hash) else {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "invalid_claim_token"})),
-        )
-            .into_response());
-    };
-
-    if record.claimed {
-        return Err((
-            StatusCode::CONFLICT,
-            Json(json!({"error": "previously_claimed"})),
-        )
-            .into_response());
-    }
-
-    record.email = Some(payload.email);
-
-    let base = "/"; // Simplified for response
-    Ok(Json(json!({
-        "registration_id": record.registration_id,
-        "claim_attempt_id": format!("claim_attempt_{}", Uuid::new_v4().simple()),
-        "status": "initiated",
-        "claim_view_url": format!("{}agent/auth/claim/view?token={}", base, record.claim_view_token)
-    })))
-}
-
-async fn complete_claim(
-    State(_state): State<crate::api::rest::AppState>,
-    Json(payload): Json<ClaimCompleteRequest>,
-) -> Result<Json<Value>, Response> {
-    let claim_hash = hash_value(&payload.claim_token);
-    let mut registrations = REGISTRATIONS.lock().unwrap();
-    let Some(record) = registrations.get_mut(&claim_hash) else {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "invalid_claim_token"})),
-        )
-            .into_response());
-    };
-
-    if record.claimed {
-        return Err((
-            StatusCode::CONFLICT,
-            Json(json!({"error": "previously_claimed"})),
-        )
-            .into_response());
-    }
-
-    if record.otp_hash != hash_value(&payload.otp) {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"error": "otp_invalid"})),
-        )
-            .into_response());
-    }
-
-    record.claimed = true;
-
-    if let Some(existing_credential) = &record.credential {
-        if let Some(credential_record) = CREDENTIALS.lock().unwrap().get_mut(existing_credential) {
-            credential_record.scopes = record.post_claim_scopes.clone();
-        }
-
-        return Ok(Json(json!({
-            "registration_id": record.registration_id,
-            "status": "claimed"
-        })));
-    }
-
-    let credential = issue_api_key();
-    CREDENTIALS.lock().unwrap().insert(
-        credential.clone(),
-        CredentialRecord {
-            registration_id: record.registration_id.clone(),
-            scopes: record.post_claim_scopes.clone(),
-            revoked: false,
-        },
-    );
-
-    record.credential = Some(credential.clone());
-
-    Ok(Json(json!({
-        "registration_id": record.registration_id,
-        "status": "claimed",
-        "credential_type": record.requested_credential_type,
-        "credential": credential,
-        "credential_expires": Value::Null,
-        "scopes": record.post_claim_scopes
-    })))
-}
-
-async fn view_claim_otp(
-    State(_state): State<crate::api::rest::AppState>,
-    Query(query): Query<ClaimViewQuery>,
-) -> Result<Html<String>, Response> {
-    let registrations = REGISTRATIONS.lock().unwrap();
-    let record = registrations
-        .values()
-        .find(|entry| entry.claim_view_token == query.token)
-        .ok_or_else(|| {
-            (
-                StatusCode::NOT_FOUND,
-                Json(json!({"error": "invalid_claim_view_token"})),
-            )
-                .into_response()
-        })?;
-
-    Ok(Html(format!(
-        "<html><body><h1>Conxian Nexus Claim Code</h1><p>Registration: {}</p><p>OTP: <strong>{}</strong></p></body></html>",
-        record.registration_id, record.otp_plaintext
-    )))
-}
-
-#[cfg(test)]
-mod tests {
-
-    #[test]
-    fn test_issue_otp_format_and_randomness() {
-        let otp1 = issue_otp();
-        let otp2 = issue_otp();
-        assert_eq!(otp1.len(), 6);
-        assert_eq!(otp2.len(), 6);
-        assert!(otp1.chars().all(|c| c.is_ascii_digit()));
-        assert!(otp2.chars().all(|c| c.is_ascii_digit()));
-    }
-
-    use super::*;
-
-    #[test]
-    fn test_hash_value_changes_output() {
-        assert_ne!(hash_value("a"), "a");
-    }
 }
 
 #[cfg(test)]
