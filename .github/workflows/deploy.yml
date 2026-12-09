@@ -128,6 +128,53 @@ jobs:
           print("health ok, identity conxian-nexus, version", doc.get("version"))
           '
 
+      # A health check proves the process is up. This proves the proof surface answers a
+      # real request and that the #707 stubs still fail closed with a typed body rather
+      # than a bare status the platform relabels.
+      - name: Verify a real proof-surface journey
+        run: |
+          set -euo pipefail
+          base="https://nexus.conxian.org"
+
+          body=$(curl -fsS --max-time 20 "${base}/v1/proof/manifest")
+          printf '%s' "${body}" | python3 -c '
+          import json, sys
+          doc = json.load(sys.stdin)
+          if doc.get("health", {}).get("status") != "ok":
+              raise SystemExit("proof manifest health is not ok")
+          if "proof_routes" not in doc:
+              raise SystemExit("proof manifest has no proof_routes")
+          print("proof manifest ok")
+          '
+
+          body=$(curl -fsS --max-time 20 "${base}/v1/capabilities")
+          printf '%s' "${body}" | python3 -c '
+          import json, sys
+          doc = json.load(sys.stdin)
+          if doc.get("repository") != "Conxian/conxian-nexus":
+              raise SystemExit("capability manifest identifies the wrong repository")
+          print("capability manifest ok")
+          '
+
+          for path in \
+            /v1/analytics/wps \
+            /v1/analytics/scoring \
+            /v1/billing/sla/scorecard \
+            /v1/billing/telemetry/yield-split; do
+            code=$(curl -s -o /tmp/stub-body -w '%{http_code}' --max-time 20 "${base}${path}")
+            if [ "${code}" != "501" ]; then
+              echo "error: ${path} returned ${code}, expected 501" >&2
+              exit 1
+            fi
+            python3 -c '
+          import json
+          doc = json.load(open("/tmp/stub-body"))
+          if doc.get("error") != "not_implemented":
+              raise SystemExit("stub route did not return error=not_implemented")
+          '
+            echo "${path} -> 501 not_implemented"
+          done
+
       - name: Checkout the deployed commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -165,6 +212,7 @@ jobs:
             deploy-active=passed
             platform-built-expected-commit=passed
             health-ok=passed
+            proof-journey=passed
           evidence-uri: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
       # Publishing to a branch of this public repository lets the consumer read the record
