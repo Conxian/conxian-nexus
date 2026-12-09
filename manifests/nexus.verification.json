@@ -1,0 +1,41 @@
+{
+  "resultVersion": "1.0.0",
+  "manifestRef": "nexus.json",
+  "timestamp": "2026-12-09T13:53:53Z",
+  "verifier": "deploy-do.yml",
+  "outcome": "passed",
+  "checks": [
+    {
+      "name": "deploy-active",
+      "status": "passed",
+      "evidence": {
+        "type": "artifact-uri",
+        "uri": "https://github.com/Conxian/conxian-nexus/actions/runs/48316090700"
+      }
+    },
+    {
+      "name": "platform-built-expected-commit",
+      "status": "passed",
+      "evidence": {
+        "type": "artifact-uri",
+        "uri": "https://github.com/Conxian/conxian-nexus/actions/runs/48316090700"
+      }
+    },
+    {
+      "name": "health-ok",
+      "status": "passed",
+      "evidence": {
+        "type": "artifact-uri",
+        "uri": "https://github.com/Conxian/conxian-nexus/actions/runs/48316090700"
+      }
+    },
+    {
+      "name": "proof-journey",
+      "status": "passed",
+      "evidence": {
+        "type": "artifact-uri",
+        "uri": "https://github.com/Conxian/conxian-nexus/actions/runs/48316090700"
+      }
+    }
+  ]
+}

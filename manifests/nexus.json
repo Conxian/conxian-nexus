@@ -1,0 +1,19 @@
+{
+  "manifestVersion": "1.0.0",
+  "repo": "Conxian/conxian-nexus",
+  "version": "0.4.23",
+  "environment": "production",
+  "timestamp": "2026-12-09T13:53:53Z",
+  "commitSha": "fb277c31af5345278fccf535a881d6fbb94299ae",
+  "trigger": "manual",
+  "status": "succeeded",
+  "artifacts": [
+    {
+      "type": "docker-image",
+      "name": "conxian-nexus",
+      "reference": "digitalocean-app f344a9c0-9a69-40bc-b407-5f6fe0a237a2 deployment 1fd46bb0-3b6e-41d6-9724-ccf8649e344c built-from fb277c31af5345278fccf535a881d6fbb94299ae; checksum covers the source archive, not the image (the platform exposes no image digest)",
+      "checksum": "901c9cbd2396530f4106eda5514db9bd6f2353a5e00e80d1c1518626695ea423"
+    }
+  ],
+  "verificationRef": "nexus.verification.json"
+}
