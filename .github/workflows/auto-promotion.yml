@@ -403,6 +403,11 @@ jobs:
             if [ "${REQUIRED_COUNT:-0}" -gt 0 ]; then break; fi
             sleep 15
           done
+          if [ "${REQUIRED_COUNT:-0}" -eq 0 ]; then
+            echo "::error::No required checks registered on promotion PR #${PR_NUMBER} after 300s; leaving it open."
+            gh pr checks "$PR_NUMBER" --repo "${{ github.repository }}" --required || true
+            exit 1
+          fi
 
           # Bounded so a hung check cannot hold a runner indefinitely. Exit 124 means
           # the watch was cut off, not that a check failed.
