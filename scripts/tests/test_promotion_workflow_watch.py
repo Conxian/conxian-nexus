@@ -45,6 +45,18 @@ class PromotionWorkflowWatchTests(unittest.TestCase):
             "counting statusCheckRollup includes the job's own check",
         )
 
+    def test_registration_wait_fails_when_no_required_checks_register(self):
+        self.assertIn(
+            "No required checks registered on promotion PR",
+            self.text,
+            "a zero-count registration wait must fail explicitly instead of falling into --watch",
+        )
+        self.assertRegex(
+            self.text,
+            r'\[ "\$\{REQUIRED_COUNT:-0\}" -eq 0 \]',
+            "the guard must test the required-check count",
+        )
+
     def test_required_regression_check_runs_on_every_pr(self):
         text = POLICY_TESTS.read_text(encoding="utf-8")
         self.assertNotIn(
