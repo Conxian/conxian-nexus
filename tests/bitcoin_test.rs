@@ -14,6 +14,17 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use tower::Service;
 
+/// The DLC bond route requires `api.write` (Nexus #588), so the integration
+/// tests present the configured admin token. An unauthenticated caller is
+/// covered by the router-level test in `src/api/dlc.rs`.
+const TEST_WRITE_TOKEN: &str = "nexus-integration-test-token";
+
+fn test_config_with_write_credential() -> Config {
+    let mut config = Config::default_test();
+    config.admin_api_token = Some(TEST_WRITE_TOKEN.to_string());
+    config
+}
+
 #[tokio::test]
 async fn test_rgb_adapter_disabled_rejects_all() {
     let adapter = RGBAdapter::new(RGBRolloutMode::Disabled);
@@ -165,7 +176,7 @@ async fn test_dlc_bond_creation_success_path() {
         tableland,
         None,
         None,
-        Arc::new(Config::default_test()),
+        Arc::new(test_config_with_write_credential()),
     );
 
     let response = app
@@ -174,6 +185,7 @@ async fn test_dlc_bond_creation_success_path() {
                 .method("POST")
                 .uri("/v1/dlc/bond")
                 .header("Content-Type", "application/json")
+                .header("Authorization", format!("Bearer {TEST_WRITE_TOKEN}"))
                 .body(Body::from(
                     r#"{"bond_id":"bond123","principal_sbtc":1000000,"expiry_height":100,"coupon_rate":0.05}"#,
                 ))
@@ -244,7 +256,7 @@ async fn test_dlc_bond_creation_validation_empty_bond_id() {
         tableland,
         None,
         None,
-        Arc::new(Config::default_test()),
+        Arc::new(test_config_with_write_credential()),
     );
 
     let response = app
@@ -253,6 +265,7 @@ async fn test_dlc_bond_creation_validation_empty_bond_id() {
                 .method("POST")
                 .uri("/v1/dlc/bond")
                 .header("Content-Type", "application/json")
+                .header("Authorization", format!("Bearer {TEST_WRITE_TOKEN}"))
                 .body(Body::from(
                     r#"{"bond_id":"","principal_sbtc":1000000,"expiry_height":100,"coupon_rate":0.05}"#,
                 ))
@@ -293,7 +306,7 @@ async fn test_dlc_bond_creation_validation_zero_principal() {
         tableland,
         None,
         None,
-        Arc::new(Config::default_test()),
+        Arc::new(test_config_with_write_credential()),
     );
 
     let response = app
@@ -302,6 +315,7 @@ async fn test_dlc_bond_creation_validation_zero_principal() {
                 .method("POST")
                 .uri("/v1/dlc/bond")
                 .header("Content-Type", "application/json")
+                .header("Authorization", format!("Bearer {TEST_WRITE_TOKEN}"))
                 .body(Body::from(
                     r#"{"bond_id":"bond_valid","principal_sbtc":0,"expiry_height":100,"coupon_rate":0.05}"#,
                 ))
@@ -342,7 +356,7 @@ async fn test_dlc_bond_creation_invalid_json() {
         tableland,
         None,
         None,
-        Arc::new(Config::default_test()),
+        Arc::new(test_config_with_write_credential()),
     );
 
     let response = app
@@ -351,6 +365,7 @@ async fn test_dlc_bond_creation_invalid_json() {
                 .method("POST")
                 .uri("/v1/dlc/bond")
                 .header("Content-Type", "application/json")
+                .header("Authorization", format!("Bearer {TEST_WRITE_TOKEN}"))
                 .body(Body::from(r#"{"invalid_json": true"#))
                 .unwrap(),
         )
@@ -389,7 +404,7 @@ async fn test_dlc_bond_creation_high_coupon_rate() {
         tableland,
         None,
         None,
-        Arc::new(Config::default_test()),
+        Arc::new(test_config_with_write_credential()),
     );
 
     // Bond with extreme values to test serialization boundaries
@@ -399,6 +414,7 @@ async fn test_dlc_bond_creation_high_coupon_rate() {
                 .method("POST")
                 .uri("/v1/dlc/bond")
                 .header("Content-Type", "application/json")
+                .header("Authorization", format!("Bearer {TEST_WRITE_TOKEN}"))
                 .body(Body::from(
                     r#"{"bond_id":"high-rate-bond","principal_sbtc":999999999,"expiry_height":9999999,"coupon_rate":0.99}"#,
                 ))
@@ -463,7 +479,7 @@ async fn test_btc_tx_id_format_validation() {
         tableland,
         None,
         None,
-        Arc::new(Config::default_test()),
+        Arc::new(test_config_with_write_credential()),
     );
 
     // Valid BTC tx_id should work
