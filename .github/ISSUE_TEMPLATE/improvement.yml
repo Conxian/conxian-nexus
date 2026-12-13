@@ -1,0 +1,79 @@
+name: "Improvement"
+description: "Propose a bounded continual-improvement change with a measurable outcome."
+title: "[improvement] <outcome>"
+labels:
+  - "type:improvement"
+  - "state:intake"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Continual improvement is a bounded change with a baseline, a target and a
+        verification. Do not use this form for an incident or a live outage; use the
+        incident template.
+  - type: textarea
+    id: opportunity
+    attributes:
+      label: Problem or opportunity
+      description: "What evidence shows this is worth improving?"
+    validations:
+      required: true
+  - type: input
+    id: metric
+    attributes:
+      label: Metric
+      description: "Use a definition from the canonical measurement model where possible."
+      placeholder: "change lead time / deployment frequency / change fail rate / proof success rate / security remediation age"
+    validations:
+      required: true
+  - type: input
+    id: baseline
+    attributes:
+      label: Baseline
+      description: "Measured value, source and window. Do not invent a baseline."
+    validations:
+      required: true
+  - type: input
+    id: target
+    attributes:
+      label: Target
+      description: "The intended value and the date it should be reached."
+    validations:
+      required: true
+  - type: textarea
+    id: change
+    attributes:
+      label: Proposed change
+      description: "The smallest change that could move the metric."
+    validations:
+      required: true
+  - type: input
+    id: owner
+    attributes:
+      label: Owner
+      description: "Role or handle accountable for the improvement."
+    validations:
+      required: true
+  - type: input
+    id: review
+    attributes:
+      label: Review date
+      placeholder: "YYYY-MM-DD"
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: "Public evidence link or opaque restricted reference."
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmations
+      options:
+        - label: "The baseline is measured, not assumed."
+          required: true
+        - label: "The change is bounded and has a review date."
+          required: true

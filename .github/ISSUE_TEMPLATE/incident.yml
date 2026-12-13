@@ -1,0 +1,110 @@
+name: "Incident"
+description: "Declare or report an unplanned interruption or degradation of a Nexus service."
+title: "[incident] <service> <symptom> — <SEVn>"
+labels:
+  - "type:incident"
+  - "state:intake"
+  - "evidence:required"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for a live service incident. It is public-safe: do not include
+        secrets, customer data, contracts, payment records or exploit detail.
+
+        For a security vulnerability, do **not** open a public issue. Use the private
+        route in [`SECURITY.md`](https://github.com/Conxian/conxian-nexus/blob/main/SECURITY.md).
+
+        Triage against a live probe before setting severity. A single failed probe that
+        recovers is noise, not an incident.
+  - type: dropdown
+    id: service
+    attributes:
+      label: Affected service
+      options:
+        - "nexus-api (REST + gRPC)"
+        - "nexus-sync (multi-chain ingestion)"
+        - "nexus-state (MMR state roots)"
+        - "nexus-executor (protocol adapters)"
+        - "nexus-safety (drift / SRL-1)"
+        - "other / unknown"
+    validations:
+      required: true
+  - type: dropdown
+    id: severity
+    attributes:
+      label: Severity
+      description: "When in doubt, start one level higher. The Incident Commander re-evaluates at every update."
+      options:
+        - "SEV1 — critical service down/unsafe, proof or state-root integrity at risk, data loss, suspected breach"
+        - "SEV2 — critical/high service materially degraded, no workaround"
+        - "SEV3 — single capability or chain adapter degraded, workaround exists"
+        - "SEV4 — cosmetic or operational noise"
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impact
+      description: "What is broken, who is affected, and since when? State verified facts only."
+      placeholder: "Example: /v1/proof/manifest returns 503 since 14:02 UTC; /health still reports ok."
+    validations:
+      required: true
+  - type: textarea
+    id: detection
+    attributes:
+      label: Detection source
+      description: "Alert, probe, workflow, provider notice or report. Include the public health URL where relevant."
+      placeholder: "https://nexus.conxian.org/health / deploy workflow / provider notice / user report"
+    validations:
+      required: true
+  - type: textarea
+    id: current_state
+    attributes:
+      label: Current verified state
+      description: "What did the live probe return, and which commit is deployed? Do not paste restricted output."
+    validations:
+      required: true
+  - type: textarea
+    id: mitigation
+    attributes:
+      label: Mitigation and rollback
+      description: "Actions taken or planned, including the runbook or rollback workflow."
+      placeholder: "See docs/operations/NEXUS_DEPLOY_ROLLBACK_RUNBOOK.md"
+    validations:
+      required: true
+  - type: input
+    id: commander
+    attributes:
+      label: Incident Commander
+      description: "Role or handle accountable for severity, mitigation and all-clear."
+      placeholder: "role or @handle"
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence link or restricted reference
+      description: "Public evidence link, or an opaque reference to restricted evidence. No restricted contents."
+    validations:
+      required: true
+  - type: dropdown
+    id: privacy
+    attributes:
+      label: Privacy classification
+      options:
+        - "Public-safe (no customer data, secrets or exploit detail)"
+        - "Restricted evidence referenced by opaque ID"
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmations
+      options:
+        - label: "I have not included secrets, customer data, contracts, payment records or exploit detail."
+          required: true
+        - label: "I understand this public issue is not a staffed support contract or an SLA claim."
+          required: true
+        - label: "If this is a security issue, I will use the private reporting route in SECURITY.md instead."
+          required: true
