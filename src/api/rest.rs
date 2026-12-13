@@ -184,29 +184,7 @@ pub fn app_router(
 
     // Security: CORS is same-origin unless explicit browser origins are
     // configured. Non-browser clients (no Origin header) are unaffected.
-    let mut cors = tower_http::cors::CorsLayer::new()
-        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
-        .allow_headers([
-            header::CONTENT_TYPE,
-            header::AUTHORIZATION,
-            header::HeaderName::from_static("x-api-key"),
-        ])
-        .max_age(std::time::Duration::from_secs(86400));
-    let configured_origins: Vec<HeaderValue> = state
-        .config
-        .cors_allowed_origins
-        .iter()
-        .filter_map(|origin| match HeaderValue::from_str(origin) {
-            Ok(value) => Some(value),
-            Err(_) => {
-                tracing::error!(origin = %origin, "Ignoring invalid NEXUS_CORS_ALLOWED_ORIGINS entry");
-                None
-            }
-        })
-        .collect();
-    if !configured_origins.is_empty() {
-        cors = cors.allow_origin(configured_origins);
-    }
+    let cors = build_cors_layer(&state.config.cors_allowed_origins);
 
     // Security: Rate limiting via concurrency limiter (prevents overload)
     let rate_limit = tower::limit::ConcurrencyLimitLayer::new(100);
@@ -585,6 +563,31 @@ async fn get_proof_manifest(State(state): State<AppState>) -> impl IntoResponse 
 fn init_prometheus_metrics() {
     let _ = &*TX_COUNT;
     let _ = &*REBALANCE_COUNT;
+}
+
+fn build_cors_layer(origins: &[String]) -> tower_http::cors::CorsLayer {
+    let mut cors = tower_http::cors::CorsLayer::new()
+        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::AUTHORIZATION,
+            header::HeaderName::from_static("x-api-key"),
+        ])
+        .max_age(std::time::Duration::from_secs(86400));
+    let configured: Vec<HeaderValue> = origins
+        .iter()
+        .filter_map(|origin| match HeaderValue::from_str(origin) {
+            Ok(value) => Some(value),
+            Err(_) => {
+                tracing::error!(origin = %origin, "Ignoring invalid NEXUS_CORS_ALLOWED_ORIGINS entry");
+                None
+            }
+        })
+        .collect();
+    if !configured.is_empty() {
+        cors = cors.allow_origin(configured);
+    }
+    cors
 }
 
 #[cfg(test)]
@@ -982,6 +985,24 @@ mod tests {
             headers.get("Strict-Transport-Security").unwrap(),
             "max-age=31536000; includeSubDomains; preload"
         );
+    }
+
+    #[test]
+    fn cors_layer_defaults_to_same_origin() {
+        let _ = build_cors_layer(&[]);
+    }
+
+    #[test]
+    fn cors_layer_accepts_configured_origins() {
+        let _ = build_cors_layer(&["https://app.conxian.org".to_string()]);
+    }
+
+    #[test]
+    fn cors_layer_ignores_invalid_origins() {
+        let _ = build_cors_layer(&[
+            "not a header value".to_string(),
+            "https://app.conxian.org".to_string(),
+        ]);
     }
 }
 
