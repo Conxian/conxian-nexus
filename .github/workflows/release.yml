@@ -283,10 +283,14 @@ jobs:
         else
           PRERELEASE=""
         fi
+        # Create as a draft: repositories with immutable releases cannot accept
+        # assets once a release is published. The asset job publishes it after
+        # the binary, SBOM and checksums are attached.
         # The release may already exist if the existence probe was wrong or a
         # previous run raced. Fall back to rewriting its notes so the body is
         # never left empty.
         gh release create "v${VERSION#v}" \
+          --draft \
           --title "Release ${VERSION}" \
           --notes "${BODY}" \
           ${PRERELEASE} \
@@ -329,6 +333,18 @@ jobs:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         VERSION: ${{ needs.validate-release.outputs.version }}
       run: gh release upload "v${VERSION#v}" release-assets/* --clobber
+    - name: Publish the release
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        VERSION: ${{ needs.validate-release.outputs.version }}
+      shell: bash
+      run: |
+        version="${VERSION#v}"
+        if [[ "${VERSION}" =~ (alpha|beta|rc) ]]; then
+          gh release edit "v${version}" --draft=false --prerelease
+        else
+          gh release edit "v${version}" --draft=false --latest
+        fi
 
   # ============================================================
   # Stage 5c: Backfill an existing release (workflow_dispatch only)
@@ -369,8 +385,16 @@ jobs:
         BODY: ${{ needs.validate-release.outputs.changelog }}
       run: |
         set -euo pipefail
-        gh release edit "v${VERSION#v}" --notes "${BODY}"
-        gh release upload "v${VERSION#v}" release-assets/* --clobber
+        version="${VERSION#v}"
+        gh release edit "v${version}" --notes "${BODY}"
+        # Immutable releases reject asset changes. Notes are still editable, so
+        # repair them and warn instead of failing the whole backfill.
+        immutable="$(gh release view "v${version}" --json isImmutable -q .isImmutable)"
+        if [[ "${immutable}" == "true" ]]; then
+          echo "::warning::v${version} is an immutable release; notes were updated but assets cannot be attached. Publish a new version to ship assets."
+          exit 0
+        fi
+        gh release upload "v${version}" release-assets/* --clobber
 
   # ============================================================
   # Stage 6: Publish to crates.io (Automatic on tag)
