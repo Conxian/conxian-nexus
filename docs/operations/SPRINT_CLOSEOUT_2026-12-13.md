@@ -13,8 +13,12 @@ merged pull request alone.
 
 - The ITIL5 working layer was written for `conxian-nexus` and replicated to twelve more
   repositories, with a guard (`scripts/verify_itil5_framework.py`) that fails when the
-  layer drifts. Thirteen pull requests are open, one per repository, all green except
-  where noted below.
+  layer drifts. Thirteen pull requests were opened, one per repository. Eleven merged
+  before the close: `conxian-nexus` #813, `conxian-gateway` #1482, `lib-conxian-core`
+  #742, `conxius-enclave-sdk` #977, `conxius-wallet` #1317, `conxian_market` #490,
+  `conxian-org-site` #69, `.github` #124, `conxian-tenant0-access` #79,
+  `conxian.github.io` #25 and `.github-private` #215. Two remain: `conxius-platform`
+  #1869 (blocked) and `conxian-business` #2697 (open).
 - 62 open issues carry a pull request merged inside the sprint window. Each one received
   a sprint-close comment naming those pull requests and the next action.
 - Every repository anchor issue received a closeout comment with its open-issue tally,
@@ -77,7 +81,7 @@ These were failing before the ITIL5 work and are not regressions from it.
 
 | Workflow | Cause | Fixable in code |
 |---|---|---|
-| `conxius-wallet` / `android-release.yml` | Release audit gate blocks on `GHSA-848j-6mx2-7j84`, whose exception is `pending`; the release needs either an approved exception or a dependency upgrade | Needs a security decision |
+| `conxius-wallet` / `android-release.yml` | Release audit gate blocks on `GHSA-848j-6mx2-7j84`, whose exception is `pending`. The upgrade path is exhausted: npm's newest `elliptic` is 6.6.1, the version the advisory marks vulnerable, and the `>=6.6.2` range it lists has never been published. Wallet PR #1320 takes every other dependency to latest and still leaves this gate red | Needs a security decision |
 | `lib-conxian-core` / `release-standard.yml` | "Create or update GitHub Release" exits 1 for `v0.3.3` | To investigate |
 | `conxius-enclave-sdk` / `WASM Runtime Evidence` | Runner disk corruption (`dpkg ... Input/output error`) while installing Chromium | Runner repair |
 | `conxius-platform` / `ci.yml` | Startup failure with zero jobs on push; the same shape as the billing gate recorded in `conxian-business` | Billing or runner |
@@ -88,9 +92,29 @@ These were failing before the ITIL5 work and are not regressions from it.
 
 ## Carryover into the next sprint
 
-1. Merge or reject the thirteen ITIL5 pull requests.
+1. Merge or reject the two remaining ITIL5 pull requests (`conxius-platform` #1869,
+   `conxian-business` #2697).
 2. Clear the verification queue with real evidence, starting with the gateway adapters.
 3. Decide the `GHSA-848j-6mx2-7j84` exception so `conxius-wallet` releases again.
 4. Repair or retire the workflows in the pre-existing failure table; each is either a
    runner fault, an account lock or an owner decision, and none should stay red.
 5. Give every blocked issue a named owner and a retry date.
+
+## State refresh — 2026-12-13T22:15Z
+
+Read after the sprint close, against the live API.
+
+- Eleven of the thirteen ITIL5 pull requests merged between 21:34Z and 21:46Z. Two are
+  still open: `conxius-platform` #1869 (blocked) and `conxian-business` #2697.
+- The only failing check on the merged pull requests is `Enforce branch promotion rules`,
+  which reports that a feature branch has not been promoted; it is the policy job doing
+  its job, not a regression.
+- The wallet was upgraded end to end (`conxius-wallet` #1320): thirteen in-range updates
+  plus `rollup` 4.71.0, `pnpm outdated` empty, 667 tests green, lint clean, typecheck on
+  TypeScript 6 and 7, production build in 28.6s. The `pnpm` toolchain pin stays at
+  12.21.0 because it is owner-approved and asserted by
+  `tests/ci/toolchain-version.test.mjs`.
+- The wallet release gate still fails, and no upgrade can change that:
+  `Release approval missing for GHSA-848j-6mx2-7j84: exception status is pending.` The
+  advisory has no patched release to adopt. Clearing it is an approval decision on the
+  existing exception record, not an engineering task.
