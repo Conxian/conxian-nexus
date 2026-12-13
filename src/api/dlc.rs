@@ -116,6 +116,7 @@ pub fn verify_dlc_oracle_attestation(
 /// Anchors Bitcoin-native DLC bonds to Stacks/sBTC lifecycle.
 pub async fn create_dlc_bond_handler(
     State(state): State<AppState>,
+    _credential: crate::api::auth::ApiWriteCredential,
     Json(payload): Json<DlcBondRequest>,
 ) -> impl IntoResponse {
     tracing::info!("Creating DLC bond for id {}", payload.bond_id);
@@ -456,15 +457,43 @@ mod tests {
             coupon_rate: 0.05,
         };
 
-        let response = create_dlc_bond_handler(State(state), Json(request))
-            .await
-            .into_response();
+        let response = create_dlc_bond_handler(
+            State(state),
+            crate::api::auth::ApiWriteCredential,
+            Json(request),
+        )
+        .await
+        .into_response();
 
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let body = response_json(response).await;
         assert_eq!(body["status"], "Error");
         assert_eq!(body["dlc_contract_id"], "");
         assert_eq!(body["next_coupon_height"], 0);
+    }
+
+    #[tokio::test]
+    async fn dlc_bond_route_rejects_unauthenticated_callers() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let app = dlc_routes().with_state(test_state());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/bond")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"bond_id":"bond-1","principal_sbtc":1,"expiry_height":100,"coupon_rate":0.05}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]
