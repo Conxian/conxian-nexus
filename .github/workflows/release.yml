@@ -216,6 +216,7 @@ jobs:
       id: existing
       shell: bash
       env:
+        GH_TOKEN: ${{ github.token }}
         VERSION: ${{ steps.version.outputs.value }}
       run: |
         version="${VERSION}"
@@ -282,10 +283,14 @@ jobs:
         else
           PRERELEASE=""
         fi
+        # The release may already exist if the existence probe was wrong or a
+        # previous run raced. Fall back to rewriting its notes so the body is
+        # never left empty.
         gh release create "v${VERSION#v}" \
           --title "Release ${VERSION}" \
           --notes "${BODY}" \
-          ${PRERELEASE}
+          ${PRERELEASE} \
+          || gh release edit "v${VERSION#v}" --notes "${BODY}"
 
   # ============================================================
   # Stage 5b: Attach binary, SBOM and checksums to the release
