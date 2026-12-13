@@ -90,3 +90,29 @@ The `docs/` directory forms the repository's living Knowledge Base. To keep the 
 1. **Mandatory Issue Reference**: Every non-trivial PR or issue must link to a specific section in `docs/` (e.g., `docs/PRODUCTION_ENABLEMENT_RESEARCH_2026-09-11.md` Section 2).
 2. **ADR & Research Updates**: Architectural shifts or new chain adapter specifications must be committed to `docs/` before or alongside code implementation.
 3. **Continuous Review**: Quarterly reviews synchronize `docs/GAP_ANALYSIS.md`, `README.md`, and issue template forms with current codebase state.
+
+---
+
+## 6. ITIL5 operating layer
+
+This repository implements the organization's ITIL (Version 5) aligned operating model in
+[`docs/operations/ITIL5_WORKING_FRAMEWORK.md`](operations/ITIL5_WORKING_FRAMEWORK.md). The
+canonical model stays in the access-gated business repository; this repository carries the local
+working layer and its guard.
+
+| Layer | Artifact |
+| --- | --- |
+| Framework | `docs/operations/ITIL5_WORKING_FRAMEWORK.md` |
+| Service scope | `docs/operations/SERVICE_CATALOGUE.md` |
+| Deploy/rollback runbook | `docs/operations/NEXUS_DEPLOY_ROLLBACK_RUNBOOK.md` |
+| Intake forms | `.github/ISSUE_TEMPLATE/{incident,problem,change,service_request,improvement,risk}.yml` |
+| Change record | `.github/PULL_REQUEST_TEMPLATE.md` (ITIL change record section) |
+| Drift guard | `scripts/verify_itil5_framework.py` (hygiene job in `rust.yml`) |
+
+Label vocabulary: `type:*`, `priority:P0..P3`, `state:*` (`intake`, `qualified`, `planned`,
+`in-progress`, `verification`, `blocked`, `accepted`), `evidence:*`, `escalation:required`,
+`scope:org-wide`. A triaged issue carries exactly one `type:*`, one `priority:*` and one `state:*`
+label; evidence labels state whether proof is required, verified or restricted.
+
+State truth: `state:accepted` requires the evidence in §9 of the framework doc. Merged is not
+deployed, deployed is not healthy, and a probe response is not a capability claim.

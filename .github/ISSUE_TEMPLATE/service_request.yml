@@ -1,0 +1,74 @@
+name: "Service request"
+description: "Request a standard service action such as access, key rotation or a capability clarification."
+title: "[request] <request>"
+labels:
+  - "type:service-request"
+  - "state:intake"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for a standard service request. Do **not** include secrets,
+        private keys, customer data or payment records. Credential delivery happens
+        through the approved channel, never in a public issue.
+
+        For a security issue, use the private route in
+        [`SECURITY.md`](https://github.com/Conxian/conxian-nexus/blob/main/SECURITY.md).
+  - type: dropdown
+    id: request_type
+    attributes:
+      label: Request type
+      options:
+        - "API access or credential rotation"
+        - "Chain or adapter enablement question"
+        - "Proof or state-root evidence export"
+        - "Documentation or capability clarification"
+        - "Other"
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Requested outcome
+      description: "What should be true when this is fulfilled?"
+    validations:
+      required: true
+  - type: input
+    id: requester
+    attributes:
+      label: Requester role or handle
+      description: "Role or handle only; do not include personal contact details."
+    validations:
+      required: true
+  - type: textarea
+    id: authorization
+    attributes:
+      label: Authorization
+      description: "Who authorized this request, and under what role or agreement?"
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance and evidence
+      description: "How will fulfilment be verified? Public evidence link or opaque reference."
+    validations:
+      required: true
+  - type: dropdown
+    id: privacy
+    attributes:
+      label: Privacy classification
+      options:
+        - "Public-safe"
+        - "Restricted evidence referenced by opaque ID"
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmations
+      options:
+        - label: "I have not included secrets, private keys, customer data or payment records."
+          required: true
+        - label: "I understand credentials will be delivered through the approved channel, not this issue."
+          required: true

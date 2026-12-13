@@ -2,6 +2,16 @@
 
 <!-- What changed and why? -->
 
+### ITIL change record
+
+- **Change type:** <!-- Standard / Normal / Emergency -->
+- **Service(s) affected:** <!-- nexus-api, nexus-sync, nexus-state, nexus-executor, nexus-safety -->
+- **Risk and blast radius:** <!-- what can break, and for whom -->
+- **Rollback:** <!-- Actions -> Rollback, or the exact revert path -->
+- **Verification / evidence:** <!-- command or journey, environment, result link -->
+
+See [`docs/operations/ITIL5_WORKING_FRAMEWORK.md`](docs/operations/ITIL5_WORKING_FRAMEWORK.md) §4.
+
 ### Feature -> dev promotion checklist
 
 - [ ] Ordinary work branch targeting dev with feature implementation and tests verified.

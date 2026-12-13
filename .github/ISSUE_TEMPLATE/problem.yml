@@ -1,0 +1,96 @@
+name: "Problem"
+description: "Track a recurring or root-cause problem after an incident or a known error."
+title: "[problem] <recurring symptom> — <service>"
+labels:
+  - "type:problem"
+  - "state:intake"
+  - "evidence:required"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Problem management removes the cause; incident management restores service.
+        Link the incident(s) that exposed the problem. Public-safe only: no secrets,
+        customer data or exploit detail.
+  - type: dropdown
+    id: service
+    attributes:
+      label: Affected service
+      options:
+        - "nexus-api (REST + gRPC)"
+        - "nexus-sync (multi-chain ingestion)"
+        - "nexus-state (MMR state roots)"
+        - "nexus-executor (protocol adapters)"
+        - "nexus-safety (drift / SRL-1)"
+        - "other / unknown"
+    validations:
+      required: true
+  - type: input
+    id: symptom
+    attributes:
+      label: Recurring symptom
+      description: "What happens, and how often? Link the incident issues."
+    validations:
+      required: true
+  - type: textarea
+    id: root_cause
+    attributes:
+      label: Root cause (or hypothesis)
+      description: "The actual cause, not the symptom. If unknown, state what would confirm it."
+    validations:
+      required: true
+  - type: textarea
+    id: corrective_actions
+    attributes:
+      label: Corrective actions
+      description: "Each action becomes a tracked issue with an owner, due date and verification."
+      placeholder: "Action | type (prevent/detect/mitigate) | owner | due | verification"
+    validations:
+      required: true
+  - type: textarea
+    id: regression
+    attributes:
+      label: Regression test or durable guard
+      description: "What test, check or policy change prevents the cause from returning?"
+    validations:
+      required: true
+  - type: input
+    id: owner
+    attributes:
+      label: Problem Owner
+      description: "Role or handle accountable for the review and corrective actions."
+    validations:
+      required: true
+  - type: input
+    id: due
+    attributes:
+      label: Review due date
+      description: "SEV1/SEV2 reviews are due within 10 business days."
+      placeholder: "YYYY-MM-DD"
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence link or restricted reference
+      description: "Public evidence link, or an opaque reference to restricted evidence."
+    validations:
+      required: true
+  - type: dropdown
+    id: privacy
+    attributes:
+      label: Privacy classification
+      options:
+        - "Public-safe"
+        - "Restricted evidence referenced by opaque ID"
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmations
+      options:
+        - label: "I have not included secrets, customer data, contracts or exploit detail."
+          required: true
+        - label: "At least one corrective action is tracked as an issue."
+          required: true
