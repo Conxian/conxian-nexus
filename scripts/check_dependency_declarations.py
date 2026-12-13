@@ -12,7 +12,7 @@ from typing import Any
 CORE_NAME = "lib-conxian-core"
 CORE_VERSION = "0.3.3"
 CORE_URL = "https://github.com/Conxian/lib-conxian-core"
-CORE_REV = "f1b651967b3b9dcd67cc50745207bc556bf6f3a0"
+CORE_REV = "4afd0a84db8d6933a26aac1e4a13b2d818dbe6a5"
 CORE_LOCK_SOURCE = (
     "git+https://github.com/Conxian/lib-conxian-core"
     f"?rev={CORE_REV}#{CORE_REV}"
