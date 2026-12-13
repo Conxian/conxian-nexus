@@ -1,0 +1,93 @@
+name: "Risk"
+description: "Record a public-safe risk, dependency or control gap with an owner and review date."
+title: "[risk] <risk>"
+labels:
+  - "type:risk"
+  - "state:intake"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for a **public-safe** risk. Security-sensitive risks, exploit
+        detail, customer impact and restricted provider information belong in the
+        access-gated business repository or the private security channel.
+  - type: textarea
+    id: risk
+    attributes:
+      label: Risk
+      description: "What could happen, and why does it matter?"
+    validations:
+      required: true
+  - type: dropdown
+    id: impact
+    attributes:
+      label: Impact
+      options:
+        - "High — service, proof/state-root integrity or security"
+        - "Medium — degraded capability or delivery confidence"
+        - "Low — operational noise or documentation drift"
+    validations:
+      required: true
+  - type: dropdown
+    id: likelihood
+    attributes:
+      label: Likelihood
+      options:
+        - "High — observed or near-certain"
+        - "Medium — plausible within the review window"
+        - "Low — unlikely without a trigger"
+    validations:
+      required: true
+  - type: textarea
+    id: exposure
+    attributes:
+      label: Exposure and affected service
+      description: "Which service, dependency or control is exposed?"
+    validations:
+      required: true
+  - type: textarea
+    id: mitigation
+    attributes:
+      label: Mitigation and contingency
+      description: "What reduces the likelihood or impact, and what is the fallback?"
+    validations:
+      required: true
+  - type: input
+    id: owner
+    attributes:
+      label: Risk owner
+      description: "Role or handle accountable for the risk."
+    validations:
+      required: true
+  - type: input
+    id: review
+    attributes:
+      label: Review date
+      placeholder: "YYYY-MM-DD"
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: "Public evidence link or opaque restricted reference."
+    validations:
+      required: true
+  - type: dropdown
+    id: privacy
+    attributes:
+      label: Privacy classification
+      options:
+        - "Public-safe"
+        - "Restricted evidence referenced by opaque ID"
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmations
+      options:
+        - label: "This risk is public-safe; restricted detail is in the private business repo or security channel."
+          required: true
+        - label: "An owner and review date are recorded."
+          required: true

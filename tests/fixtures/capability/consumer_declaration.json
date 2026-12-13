@@ -206,7 +206,7 @@
     },
     {
       "chain": "starknet",
-      "family": "alt_rollup",
+      "family": "zk_rollup",
       "maturity": "known",
       "evidence": []
     },

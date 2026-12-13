@@ -1,0 +1,112 @@
+name: "Change"
+description: "Record a normal or emergency change before implementation. Standard changes use the PR record."
+title: "[change] <service> <summary>"
+labels:
+  - "type:change"
+  - "state:intake"
+  - "evidence:required"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for a normal or emergency change that needs a change record
+        before implementation. Standard changes (docs, tests, dependency bumps, copy
+        fixes) are recorded in the PR and follow the normal promotion route.
+
+        Every PR still records change type, service impact, risk, rollback and
+        verification. Public-safe only: no secrets, customer data or contracts.
+  - type: dropdown
+    id: change_type
+    attributes:
+      label: Change type
+      options:
+        - "Standard — low risk, repeatable, normal promotion route"
+        - "Normal — adapter behaviour, API contract, schema or workflow change"
+        - "Emergency — incident mitigation, rollback or security fix"
+    validations:
+      required: true
+  - type: dropdown
+    id: service
+    attributes:
+      label: Affected service
+      options:
+        - "nexus-api (REST + gRPC)"
+        - "nexus-sync (multi-chain ingestion)"
+        - "nexus-state (MMR state roots)"
+        - "nexus-executor (protocol adapters)"
+        - "nexus-safety (drift / SRL-1)"
+        - "other / unknown"
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Outcome and measurable acceptance
+      description: "What changes for the user or operator, and how will it be verified?"
+    validations:
+      required: true
+  - type: textarea
+    id: risk
+    attributes:
+      label: Risk and blast radius
+      description: "What can break, who is affected, and what is the worst credible outcome?"
+    validations:
+      required: true
+  - type: textarea
+    id: rollback
+    attributes:
+      label: Rollback
+      description: "Exact rollback path. For Nexus, link the rollback workflow and runbook."
+      placeholder: "Actions -> Rollback; see docs/operations/NEXUS_DEPLOY_ROLLBACK_RUNBOOK.md"
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: Verification and evidence
+      description: "Checks, smoke journey, read-back and evidence link."
+    validations:
+      required: true
+  - type: input
+    id: window
+    attributes:
+      label: Maintenance window (optional)
+      description: "Planned start/end in UTC, if the change needs one."
+      placeholder: "YYYY-MM-DD HH:MM–HH:MM UTC"
+    validations:
+      required: false
+  - type: input
+    id: pr
+    attributes:
+      label: Linked PR
+      description: "The implementation PR, once opened."
+      placeholder: "https://github.com/Conxian/conxian-nexus/pull/..."
+    validations:
+      required: false
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence link or restricted reference
+      description: "Public evidence link, or an opaque reference to restricted evidence."
+    validations:
+      required: true
+  - type: dropdown
+    id: privacy
+    attributes:
+      label: Privacy classification
+      options:
+        - "Public-safe"
+        - "Restricted evidence referenced by opaque ID"
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmations
+      options:
+        - label: "I have not included secrets, customer data, contracts or payment records."
+          required: true
+        - label: "The rollback path and verification are recorded."
+          required: true
+        - label: "For an emergency change, an Incident Commander is named on the incident issue."
+          required: false
