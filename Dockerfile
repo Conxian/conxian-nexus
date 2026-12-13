@@ -35,6 +35,13 @@ COPY --from=builder /app/migrations /app/migrations
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 
+# Run as an unprivileged user; the bundled Redis sidecar listens on 6379 and
+# writes its pid/log under /tmp, so no root-only operation is required.
+RUN groupadd --system nexus \
+    && useradd --system --gid nexus --home-dir /app --shell /usr/sbin/nologin nexus \
+    && chown -R nexus:nexus /app
+USER nexus
+
 # Expose REST and gRPC ports
 EXPOSE 3000
 EXPOSE 50051

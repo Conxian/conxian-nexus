@@ -194,12 +194,18 @@ jobs:
       run: |
         version="${VERSION}"
         version="${version#v}"
-        # Extract changelog section for this version
-        awk -v ver="## [${version}]" '
-          $0 ~ ver { found=1; next }
+        # Extract the changelog section for this version. Use a literal prefix
+        # match: treating "## [0.4.23]" as a regex makes "[0.4.23]" a character
+        # class and never matches, which produced empty release notes.
+        awk -v prefix="## [${version}]" '
+          index($0, prefix) == 1 { found=1; next }
           found && /^## \[/ { exit }
           found { print }
         ' CHANGELOG.md > changelog_body.txt
+        if ! grep -q '[^[:space:]]' changelog_body.txt; then
+          echo "error: no changelog section found for version ${version}" >&2
+          exit 1
+        fi
         body=$(cat changelog_body.txt)
         echo "body<<EOF" >> $GITHUB_OUTPUT
         echo "$body" >> $GITHUB_OUTPUT
@@ -282,6 +288,86 @@ jobs:
           ${PRERELEASE}
 
   # ============================================================
+  # Stage 5b: Attach binary, SBOM and checksums to the release
+  # ============================================================
+  publish-release-assets:
+    name: Attach release assets
+    needs: [validate-release, create-github-release, release-compliance]
+    runs-on: ubuntu-latest
+    if: needs.create-github-release.result == 'success'
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - name: Install Rust
+      uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      with:
+        toolchain: "1.100.0"
+    - name: Build release binary
+      run: cargo build --workspace --release --locked --bin conxian-nexus
+    - name: Download SBOM and license artifacts
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      with:
+        name: release-compliance-${{ github.ref_name }}
+        path: release-assets
+    - name: Package binary and checksums
+      shell: bash
+      env:
+        VERSION: ${{ needs.validate-release.outputs.version }}
+      run: |
+        set -euo pipefail
+        version="${VERSION#v}"
+        cp target/release/conxian-nexus "release-assets/conxian-nexus-${version}-linux-x86_64"
+        (cd release-assets && sha256sum * > SHA256SUMS)
+    - name: Upload release assets
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        VERSION: ${{ needs.validate-release.outputs.version }}
+      run: gh release upload "v${VERSION#v}" release-assets/* --clobber
+
+  # ============================================================
+  # Stage 5c: Backfill an existing release (workflow_dispatch only)
+  # ============================================================
+  refresh-existing-release:
+    name: Backfill existing release notes and assets
+    needs: [validate-release, release-compliance]
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' && needs.validate-release.outputs.existing == 'true'
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - name: Install Rust
+      uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      with:
+        toolchain: "1.100.0"
+    - name: Build release binary
+      run: cargo build --workspace --release --locked --bin conxian-nexus
+    - name: Download SBOM and license artifacts
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      with:
+        name: release-compliance-${{ github.ref_name }}
+        path: release-assets
+    - name: Package binary and checksums
+      shell: bash
+      env:
+        VERSION: ${{ needs.validate-release.outputs.version }}
+      run: |
+        set -euo pipefail
+        version="${VERSION#v}"
+        cp target/release/conxian-nexus "release-assets/conxian-nexus-${version}-linux-x86_64"
+        (cd release-assets && sha256sum * > SHA256SUMS)
+    - name: Backfill release notes and assets
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        VERSION: ${{ needs.validate-release.outputs.version }}
+        BODY: ${{ needs.validate-release.outputs.changelog }}
+      run: |
+        set -euo pipefail
+        gh release edit "v${VERSION#v}" --notes "${BODY}"
+        gh release upload "v${VERSION#v}" release-assets/* --clobber
+
+  # ============================================================
   # Stage 6: Publish to crates.io (Automatic on tag)
   # ============================================================
   publish-crates-io:
@@ -291,8 +377,9 @@ jobs:
     environment: release
     permissions:
       contents: read
-    # Auto-publish when triggered by a git tag (not workflow_dispatch)
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    # Nexus is not a crates.io crate. Publication is disabled unless the
+    # repository explicitly opts in via the PUBLISH_TO_CRATES_IO variable.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.PUBLISH_TO_CRATES_IO == 'true'
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
     - name: Install Rust

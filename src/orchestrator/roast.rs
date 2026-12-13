@@ -367,11 +367,7 @@ impl RoastCoordinator {
 }
 
 fn rand_session_id() -> u64 {
-    use std::time::SystemTime;
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos() as u64
+    rand::random()
 }
 
 #[derive(Debug)]
