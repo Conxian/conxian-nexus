@@ -19,7 +19,10 @@ use crate::storage::Storage;
 use axum::{
     body::Body,
     extract::{Query, State},
-    http::{header::CONTENT_TYPE, StatusCode},
+    http::{
+        header::{self, CONTENT_TYPE},
+        HeaderValue, Method, StatusCode,
+    },
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -179,13 +182,31 @@ pub fn app_router(
         config,
     };
 
-    // Security: CORS configuration
-    let cors = tower_http::cors::CorsLayer::new()
-        .allow_origin(tower_http::cors::Any)
-        .allow_methods(tower_http::cors::Any)
-        .allow_headers(tower_http::cors::Any)
-        .expose_headers(tower_http::cors::Any)
+    // Security: CORS is same-origin unless explicit browser origins are
+    // configured. Non-browser clients (no Origin header) are unaffected.
+    let mut cors = tower_http::cors::CorsLayer::new()
+        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::AUTHORIZATION,
+            header::HeaderName::from_static("x-api-key"),
+        ])
         .max_age(std::time::Duration::from_secs(86400));
+    let configured_origins: Vec<HeaderValue> = state
+        .config
+        .cors_allowed_origins
+        .iter()
+        .filter_map(|origin| match HeaderValue::from_str(origin) {
+            Ok(value) => Some(value),
+            Err(_) => {
+                tracing::error!(origin = %origin, "Ignoring invalid NEXUS_CORS_ALLOWED_ORIGINS entry");
+                None
+            }
+        })
+        .collect();
+    if !configured_origins.is_empty() {
+        cors = cors.allow_origin(configured_origins);
+    }
 
     // Security: Rate limiting via concurrency limiter (prevents overload)
     let rate_limit = tower::limit::ConcurrencyLimitLayer::new(100);
@@ -443,9 +464,10 @@ async fn get_mmr_proof(
     }
 }
 
-#[tracing::instrument(skip(state))]
+#[tracing::instrument(skip(state, _credential))]
 async fn submit_transaction(
     State(state): State<AppState>,
+    _credential: crate::api::auth::ApiWriteCredential,
     Json(request): Json<ExecutionRequest>,
 ) -> impl IntoResponse {
     match state.executor.submit(request).await {

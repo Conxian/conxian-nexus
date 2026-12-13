@@ -25,6 +25,12 @@ pub const ENV_ORACLE_MOCK_KEY: &str = "ORACLE_MOCK_KEY";
 pub const ENV_ERP_ATTESTATION_TRUSTED_KEYS: &str = "ERP_ATTESTATION_TRUSTED_KEYS_JSON";
 pub const ENV_ADMIN_API_TOKEN: &str = "NEXUS_ADMIN_API_TOKEN";
 pub const ENV_BITVM_GROTH16_TRUSTED_REGISTRY: &str = "NEXUS_BITVM_GROTH16_TRUSTED_REGISTRY_JSON";
+/// Comma-separated browser origins allowed to call the REST API. Empty means
+/// no cross-origin access (same-origin only); non-browser clients are unaffected.
+pub const ENV_CORS_ALLOWED_ORIGINS: &str = "NEXUS_CORS_ALLOWED_ORIGINS";
+/// Whether submissions must present a valid enclave attestation certificate.
+/// Unset defaults to hard enforcement outside debug builds.
+pub const ENV_REQUIRE_ATTESTATION: &str = "NEXUS_REQUIRE_ATTESTATION";
 
 pub const NEXUS_PUBLIC_INPUT_LAYOUT_V1: &str = "nexus-state-transition-v1";
 
@@ -137,6 +143,8 @@ pub struct Config {
     pub bitvm_groth16_trusted_registry: Option<BitvmGroth16TrustedRegistryConfig>,
     pub admin_api_token: Option<String>,
     pub admin_public_keys: Vec<String>,
+    pub cors_allowed_origins: Vec<String>,
+    pub require_attestation: bool,
     pub lightning_invoice_check_url: Option<String>,
     pub otel_exporter_otlp_endpoint: Option<String>,
     pub otel_service_name: String,
@@ -175,6 +183,8 @@ impl fmt::Debug for Config {
                 &self.admin_api_token.as_ref().map(|_| "<redacted>"),
             )
             .field("admin_public_keys", &self.admin_public_keys)
+            .field("cors_allowed_origins", &self.cors_allowed_origins)
+            .field("require_attestation", &self.require_attestation)
             .field(
                 "lightning_invoice_check_url",
                 &self
@@ -221,6 +231,8 @@ impl Config {
             bitvm_groth16_trusted_registry: None,
             admin_api_token: None,
             admin_public_keys: vec![],
+            cors_allowed_origins: vec![],
+            require_attestation: false,
             lightning_invoice_check_url: None,
             otel_exporter_otlp_endpoint: None,
             otel_service_name: "conxian-nexus".to_string(),
@@ -366,6 +378,16 @@ impl Config {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
+        let cors_allowed_origins = env::var(ENV_CORS_ALLOWED_ORIGINS)
+            .unwrap_or_default()
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let require_attestation = match env::var(ENV_REQUIRE_ATTESTATION) {
+            Ok(value) => parse_flag(&value),
+            Err(_) => !cfg!(debug_assertions),
+        };
 
         let mut zkml_vks = HashMap::new();
         for (key, value) in env::vars() {
@@ -423,6 +445,8 @@ impl Config {
             bitvm_groth16_trusted_registry,
             admin_api_token,
             admin_public_keys,
+            cors_allowed_origins,
+            require_attestation,
             lightning_invoice_check_url: env::var("LIGHTNING_INVOICE_CHECK_URL")
                 .ok()
                 .map(|s| s.trim().to_string())

@@ -322,6 +322,7 @@ fn evaluate_quota_decision(
 /// [NEXUS-01] Developer API Key Generation
 async fn generate_developer_key(
     State(state): State<AppState>,
+    _credential: crate::api::auth::AdminWriteCredential,
     Json(payload): Json<GenerateKeyRequest>,
 ) -> impl IntoResponse {
     let organization_id = payload.organization_id.trim();

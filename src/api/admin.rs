@@ -231,6 +231,27 @@ fn authorize_admin_write(
     ))
 }
 
+/// Whether `token` grants `scope` via the login credential pool or the static
+/// admin token. Used by non-admin routes that still need a credential.
+pub(crate) fn credential_allows(
+    state: &crate::api::rest::AppState,
+    token: &str,
+    scope: &str,
+) -> bool {
+    {
+        let credentials = CREDENTIALS.lock().unwrap();
+        if let Some(record) = credentials.get(token) {
+            if !record.revoked && record.scopes.iter().any(|granted| granted == scope) {
+                return true;
+            }
+        }
+    }
+
+    configured_admin_token(state)
+        .map(|expected| crate::api::constant_time_eq(token, &expected))
+        .unwrap_or(false)
+}
+
 fn authorize_for_scope(
     state: &crate::api::rest::AppState,
     headers: &HeaderMap,
