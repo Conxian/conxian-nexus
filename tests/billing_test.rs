@@ -19,6 +19,7 @@ async fn setup_test_app() -> (axum::Router, Arc<Storage>) {
     let mut config = Config::default_test();
     // Ensure test configuration is explicit
     config.experimental_apis_enabled = true;
+    config.admin_api_token = Some("test-admin-token".to_string());
 
     let storage = match Storage::from_config_lazy(&config) {
         Ok(s) => Arc::new(s),
@@ -63,6 +64,7 @@ async fn test_billing_flow() {
                 .method("POST")
                 .uri("/v1/billing/generate-key")
                 .header("Content-Type", "application/json")
+                .header("Authorization", "Bearer test-admin-token")
                 .body(Body::from(
                     json!({
                         "organization_id": "org1",

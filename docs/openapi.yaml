@@ -543,6 +543,59 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ProofManifest"
+  /v1/capabilities:
+    get:
+      summary: Observation adapter registration manifest (Nexus #418)
+      description: >-
+        Diagnostic manifest derived from the typed state/executor components
+        that are actually registered. It performs no RPC, signing or execution.
+        A registration is not an exact-chain connection: every row reports
+        `health: not-observed`, `production_support: not-evidenced` and no
+        qualified operations. Bound to the pinned Core taxonomy version.
+      responses:
+        '200':
+          description: Registration manifest
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ObservationDiscoveryManifest'
+  /v1/submit:
+    post:
+      summary: Forward a submission to the executor (requires credential)
+      description: >-
+        Requires `Authorization: Bearer <token>` or `x-api-key` with the
+        `api.write` scope, the static admin token, or a Redis `apikey:` machine
+        credential. Unauthenticated callers receive 401; an unreachable
+        credential backend receives 503. Nexus forwards to its adapters and
+        does not take custody of funds.
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Executor submission envelope (chain, payload and attestation fields).
+      responses:
+        '202':
+          description: Accepted for executor processing
+        '400':
+          description: Rejected by the executor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '401':
+          description: Missing or invalid credential
+        '503':
+          description: Credential backend unavailable
   /v1/verify-state:
     post:
       summary: Verify a state root
@@ -1152,6 +1205,16 @@ paths:
         "422":
           description: Invalid or unprocessable fraud proof assertion
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Admin-login credential or the configured static admin token.
+    apiKeyAuth:
+      type: apiKey
+      in: header
+      name: x-api-key
+      description: Redis-backed `apikey:` machine credential.
   parameters:
     WorkflowLimit:
       in: query
@@ -1678,3 +1741,90 @@ components:
         expected_state_commitment:
           type: string
           description: Expected Bitcoin block or MMR state commitment; 32-byte hex validated by the library.
+
+    CapabilityEvidence:
+      type: object
+      description: >-
+        Structural evidence for one advertised observer. Every producer fact is
+        `not_evidenced` until an independent producer records evidence.
+      properties:
+        api:
+          type: string
+        implementation:
+          type: string
+        integration:
+          type: string
+        independent_review:
+          type: string
+        production_support:
+          type: string
+        references:
+          type: array
+          items:
+            type: string
+
+    ObservationAdapterRegistration:
+      type: object
+      required:
+        [adapter_id, runtime_state, health, production_support, qualified_operations, operation_classes, no_custody]
+      properties:
+        adapter_id:
+          type: string
+        runtime_state:
+          type: string
+          description: Registration state, not a liveness signal.
+        health:
+          type: string
+          enum: [not-observed, observed, degraded, unavailable]
+        production_support:
+          type: string
+          enum: [not-evidenced, evidenced]
+        qualified_operations:
+          type: array
+          description: Empty until operations are independently qualified.
+          items:
+            type: string
+        operation_classes:
+          type: array
+          items:
+            type: string
+        chain:
+          type: string
+          nullable: true
+          description: Bound Core taxonomy identifier, when the adapter maps to one.
+        family:
+          type: string
+          nullable: true
+        evidence:
+          $ref: '#/components/schemas/CapabilityEvidence'
+        no_custody:
+          type: boolean
+          enum: [true]
+
+    ObservationDiscoveryManifest:
+      type: object
+      required:
+        [schema_version, manifest_kind, repository, trust_root, scope, native_conxian_token, taxonomy_version, adapters]
+      properties:
+        schema_version:
+          type: integer
+        manifest_kind:
+          type: string
+          enum: [adapter_registration]
+        repository:
+          type: string
+        trust_root:
+          type: string
+          enum: [bitcoin-l1]
+        scope:
+          type: string
+          enum: [universal-chain]
+        native_conxian_token:
+          type: boolean
+          enum: [false]
+        taxonomy_version:
+          type: string
+        adapters:
+          type: array
+          items:
+            $ref: '#/components/schemas/ObservationAdapterRegistration'

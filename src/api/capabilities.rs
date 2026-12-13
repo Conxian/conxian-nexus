@@ -205,4 +205,51 @@ mod tests {
         assert_eq!(adapter.evidence.production_support, "not_evidenced");
         assert!(adapter.no_custody);
     }
+
+    #[test]
+    fn unbound_protocol_adapters_are_reported_unavailable() {
+        // Fedimint has no Core taxonomy chain binding, so it must be reported
+        // unavailable rather than inferred observable. RGB and Lightning are
+        // taxonomy chains and are therefore bound.
+        let fedimint = &observation_discovery(vec![registration("fedimint", &())]).adapters[0];
+        assert_eq!(fedimint.operation_classes, ["unavailable"]);
+        assert!(fedimint.chain.is_none());
+        assert!(fedimint.family.is_none());
+
+        for bound in ["rgb", "lightning"] {
+            let adapter = &observation_discovery(vec![registration(bound, &())]).adapters[0];
+            assert_eq!(adapter.operation_classes, ["observe", "verify"]);
+            assert!(adapter.chain.is_some());
+        }
+    }
+
+    #[test]
+    fn every_registered_adapter_is_either_bound_or_explicitly_unavailable() {
+        let adapters = [
+            "bitcoin",
+            "aptos",
+            "cosmos",
+            "evm",
+            "fedimint",
+            "lightning",
+            "rgb",
+            "solana",
+            "stacks",
+            "sui",
+        ];
+        let manifest =
+            observation_discovery(adapters.iter().map(|id| registration(id, &())).collect());
+        assert_eq!(manifest.adapters.len(), adapters.len());
+        for adapter in &manifest.adapters {
+            if adapter.operation_classes == ["unavailable"] {
+                assert!(adapter.chain.is_none());
+            } else {
+                assert_eq!(adapter.operation_classes, ["observe", "verify"]);
+                assert!(adapter.chain.is_some());
+                assert!(adapter.family.is_some());
+            }
+            assert!(adapter.qualified_operations.is_empty());
+            assert_eq!(adapter.production_support, "not-evidenced");
+        }
+    }
 }

@@ -246,8 +246,8 @@ pub async fn verify_dlc_cet_outcome_handler(
     // If outcome_value >= 100 -> Investor receives 100% of principal.
     // If outcome_value == 0   -> Issuer receives 100% of principal (default/short).
     // Otherwise               -> Proportional payout based on outcome_value percentage (bounded at 100%).
-    let pct = payload.outcome_value.min(100);
-    let payout_investor = (payload.total_principal_sbtc * pct) / 100;
+    let pct = u128::from(payload.outcome_value.min(100));
+    let payout_investor = ((u128::from(payload.total_principal_sbtc) * pct) / 100) as u64;
     let payout_issuer = payload.total_principal_sbtc.saturating_sub(payout_investor);
 
     (
