@@ -18,6 +18,15 @@
 ### Changed
 - Pin Core's shared billing configuration and SDK hardening source; retain the public Nexus tier type/wire behavior while sharing quota/upgrade definitions. Dependency policy and conformance checks bind the same revision. Configuration is not paid entitlement (Business #1343/#1390).
 
+### Security
+- Require a credential on `POST /v1/submit` (`api.write`) and `POST /v1/billing/generate-key` (`admin.write`); accept a login-pool credential, the static admin token (constant-time), or a Redis `apikey:` machine credential, and fail closed with 503 when the credential backend is unreachable (#588).
+- Replace permissive `Any` CORS with same-origin-by-default and an explicit `NEXUS_CORS_ALLOWED_ORIGINS` allow-list (#588, alert #56).
+- Default enclave attestation to required outside debug builds; `NEXUS_REQUIRE_ATTESTATION` overrides explicitly (#588, alert #39).
+- Run the runtime container as a non-root user and stop publishing the Redis port on the host (#588, alerts #46/#61).
+- Use wide arithmetic for DLC CET payouts and a CSPRNG for ROAST session ids (#588, alerts #60/#70).
+- Fix release changelog extraction (the version heading was treated as a regex character class, producing empty notes), attach binary/SBOM/checksums, and gate crates.io publication behind `PUBLISH_TO_CRATES_IO` (#683).
+- Document `GET /v1/capabilities` and the authenticated `POST /v1/submit` in `docs/openapi.yaml`, and add fail-closed adapter-manifest drift tests (#418).
+
 ## [0.4.23] - 2026-08-18
 
 - Implemented Cross-Repo Proof Surface & Verifier Ownership Contract Alignment (`Candidate C`) in `src/verification/proof_envelope.rs`, establishing standardized proof envelope validation, curve alignment, SHA-256 verifying key and public input hash commitments, state root binding, verifier ownership assertions, and `/v1/verify/proof-envelope` REST API endpoint.

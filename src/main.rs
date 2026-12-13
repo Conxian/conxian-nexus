@@ -140,6 +140,12 @@ async fn main() -> anyhow::Result<()> {
     };
     let mut executor =
         NexusExecutor::new(storage.clone(), rgb_mode, std::collections::HashSet::new());
+    executor.require_attestation = config.require_attestation;
+    if !config.require_attestation && !cfg!(debug_assertions) {
+        tracing::warn!(
+            "Enclave attestation enforcement disabled in a release build; set NEXUS_REQUIRE_ATTESTATION=1 to require certificates"
+        );
+    }
     if let Some(registry_config) = &config.bitvm_groth16_trusted_registry {
         let (expected_network, registry) = registry_config
             .build_registry()
