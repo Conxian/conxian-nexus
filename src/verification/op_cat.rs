@@ -118,7 +118,9 @@ impl OpCatCovenantVerifier {
         }
 
         // Convert stack hex elements to raw byte vectors
-        let mut byte_stack: Vec<Vec<u8>> = Vec::with_capacity(payload.stack.len());
+        // Grow with the data instead of pre-allocating from the caller-supplied
+        // stack length (avoids an untrusted-size allocation).
+        let mut byte_stack: Vec<Vec<u8>> = Vec::new();
         for hex_elem in &payload.stack {
             let bytes = hex::decode(hex_elem)
                 .map_err(|e| OpCatError::MalformedHex(format!("stack element: {e}")))?;

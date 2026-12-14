@@ -66,8 +66,9 @@ impl EVMAdapter {
             });
         }
 
-        // Decode hex proof nodes
-        let mut decoded_nodes = Vec::with_capacity(proof.proof_nodes.len());
+        // Decode hex proof nodes. Grow with the data instead of pre-allocating
+        // from the caller-supplied count (avoids an untrusted-size allocation).
+        let mut decoded_nodes = Vec::new();
         for (i, node_str) in proof.proof_nodes.iter().enumerate() {
             let clean_node = node_str.strip_prefix("0x").unwrap_or(node_str);
             match hex::decode(clean_node) {
