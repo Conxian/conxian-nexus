@@ -109,8 +109,16 @@ impl NexusSafety {
             if let Err(e) = self.check_health().await {
                 tracing::error!("Safety heartbeat error: {}", e);
                 // A failed observation must not leave a previously healthy
-                // Redis flag authorizing requests indefinitely.
-                self.trigger_safety_mode(0).await?;
+                // Redis flag authorizing requests indefinitely. A failure to
+                // write the flag (e.g. Redis down) must not terminate this loop,
+                // or the node keeps serving and later reads a missing key as
+                // healthy; retry on the next tick instead.
+                if let Err(trigger_err) = self.trigger_safety_mode(0).await {
+                    tracing::error!(
+                        "Failed to engage safety mode after heartbeat error: {}",
+                        trigger_err
+                    );
+                }
             }
 
             if self.gateway_url.is_some() {

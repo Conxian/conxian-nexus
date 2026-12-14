@@ -159,7 +159,9 @@ pub fn verify_groth16_statement(
     // Convert public inputs into BN254 Fr elements. The conversion must be
     // exact: `from_be_bytes_mod_order` silently reduces values >= r, so two
     // distinct 32-byte commitments can map to the same field element.
-    let mut public_frs = Vec::with_capacity(payload.public_inputs.len());
+    // Grow with the data instead of pre-allocating from the caller-supplied
+    // input count (avoids an untrusted-size allocation).
+    let mut public_frs = Vec::new();
     for (index, bytes) in payload.public_inputs.iter().enumerate() {
         let fr = Fr::from_be_bytes_mod_order(bytes);
         if fr.into_bigint().to_bytes_be() != bytes[..] {
