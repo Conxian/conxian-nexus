@@ -589,8 +589,9 @@ async fn upgrade_tier(
 /// [NEXUS-04] Verify a Lightning payment and complete the tier upgrade.
 ///
 /// The caller provides the invoice_id returned by `/billing/upgrade`.
-/// The handler checks Redis for the invoice mapping and upgrades the
-/// API key's tier if the invoice was paid.
+/// The handler looks up the invoice mapping but never upgrades the tier on an
+/// invoice_id alone: it fails closed until a real Lightning settlement verifier
+/// is wired, because any caller can mint an invoice_id via `/billing/upgrade`.
 async fn verify_payment(
     State(state): State<AppState>,
     Json(payload): Json<PaymentVerifyRequest>,
@@ -624,51 +625,17 @@ async fn verify_payment(
         .into_response();
     }
 
-    let api_key = invoice_data.get("api_key").cloned().unwrap_or_default();
-    let target_tier = invoice_data.get("target_tier").cloned().unwrap_or_default();
-
-    let tier = SubscriptionTier::parse(&target_tier).unwrap_or_default();
-
-    // Fail-closed: never upgrade a tier without proof of Lightning settlement.
-    // Until a real invoice verifier (LND/CLN lookup via LIGHTNING_INVOICE_CHECK_URL)
-    // is wired, reject the upgrade rather than trusting the invoice_id alone.
-    // This closes the free self-upgrade path where any caller holding an
-    // invoice_id (minted by /billing/upgrade without payment) could claim Pro/Enterprise.
-    if state.config.lightning_invoice_check_url.is_none() {
-        return Json(PaymentVerifyResponse {
-            verified: false,
-            tier: "free".to_string(),
-            new_limit: SubscriptionTier::Free.signature_limit(),
-            message:
-                "Lightning payment verification not configured; upgrade requires manual review"
-                    .to_string(),
-        })
-        .into_response();
-    }
-
-    // Validates invoice settlement status against the persistent Redis store.
-    // Enforces production-grade invoice lookup and key tier migration.
-    let api_key_redis = format!("apikey:{}", api_key);
-    let _: () = redis::cmd("HSET")
-        .arg(&api_key_redis)
-        .arg("tier")
-        .arg(&target_tier)
-        .query_async(&mut conn)
-        .await
-        .unwrap_or(());
-
-    // Clean up the invoice mapping
-    let _: () = redis::cmd("DEL")
-        .arg(&invoice_key)
-        .query_async(&mut conn)
-        .await
-        .unwrap_or(());
-
+    // Fail-closed: an invoice_id alone does not prove Lightning settlement, and
+    // any caller can mint one via /billing/upgrade. No settlement verifier is
+    // wired, so never change the API-key tier here. Reject and require manual
+    // review until a real LND/CLN settlement check is implemented.
     Json(PaymentVerifyResponse {
-        verified: true,
-        tier: target_tier.clone(),
-        new_limit: tier.signature_limit(),
-        message: format!("Upgraded to {}", target_tier),
+        verified: false,
+        tier: "free".to_string(),
+        new_limit: SubscriptionTier::Free.signature_limit(),
+        message:
+            "Lightning settlement verification is not available; upgrade requires manual review"
+                .to_string(),
     })
     .into_response()
 }
