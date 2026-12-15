@@ -45,13 +45,31 @@ async fn setup_test_app(anchors: TrustAnchorRegistry) -> (axum::Router, Arc<Stor
     )
 }
 
+fn receipt_rlp() -> Vec<u8> {
+    use conxian_nexus::executor::evm_mpt::{encode_bytes, encode_list, encode_u64};
+    encode_list(&[
+        encode_bytes(&[0x01]),
+        encode_u64(21_000),
+        encode_bytes(&[0u8; 32]),
+        encode_list(&[]),
+    ])
+}
+
+/// A trie holding one receipt: the root is a single leaf covering the whole
+/// key, so the proof is one node and the walk has to consume the full path.
+fn single_receipt_trie(index: u64) -> (Vec<u8>, String) {
+    use conxian_nexus::executor::evm_mpt::{encode_bytes, encode_list, encode_u64};
+    let key = Keccak256::digest(encode_u64(index));
+    let mut compact = vec![0x20u8];
+    compact.extend_from_slice(&key);
+    let leaf = encode_list(&[encode_bytes(&compact), encode_bytes(&receipt_rlp())]);
+    let root = Keccak256::digest(&leaf);
+    (leaf, format!("0x{}", hex::encode(root)))
+}
+
 #[tokio::test]
 async fn test_evm_receipt_verification_success() {
-    // Construct cryptographically valid MPT node 0
-    let node0_raw = b"mpt_leaf_receipt_node_payload_data_bytes_123456";
-    let node0_hash = Keccak256::digest(node0_raw);
-    let node0_hex = hex::encode(node0_raw);
-    let receipt_root = format!("0x{}", hex::encode(node0_hash));
+    let (leaf, receipt_root) = single_receipt_trie(0);
     let block_hash = "0x0000000000000000000000000000000000000000000000000000000000000001";
 
     let anchor = TrustAnchor::new(AnchorChain::Evm, 1, block_hash, &receipt_root);
@@ -61,7 +79,7 @@ async fn test_evm_receipt_verification_success() {
     let payload = json!({
         "block_hash": block_hash,
         "transaction_index": 0,
-        "proof_nodes": [node0_hex],
+        "proof_nodes": [hex::encode(&leaf)],
         "receipt_root": receipt_root
     });
 

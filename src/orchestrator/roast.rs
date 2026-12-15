@@ -366,8 +366,11 @@ impl RoastCoordinator {
     }
 }
 
-fn rand_session_id() -> u64 {
-    rand::random()
+/// 128-bit session identifier. A 64-bit value is guessable enough that a
+/// colliding session could be pre-seeded; the id is also the FROST signing
+/// context, so two rounds must never share one.
+fn rand_session_id() -> String {
+    hex::encode(rand::random::<[u8; 16]>())
 }
 
 #[derive(Debug)]

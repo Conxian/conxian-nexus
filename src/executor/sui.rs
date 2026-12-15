@@ -31,6 +31,10 @@ pub struct SuiVerificationResponse {
     pub mutated_objects_count: usize,
     pub commitment_hash: String,
     pub error: Option<String>,
+    /// What this result actually establishes. `anchored_checkpoint` means the
+    /// claim matches a checkpoint this node pinned; it is not an inclusion
+    /// proof or a validator quorum.
+    pub assurance: String,
 }
 
 pub struct SuiAdapter {
@@ -67,6 +71,7 @@ impl SuiAdapter {
         if payload.transaction_digest.trim().is_empty() {
             return Ok(SuiVerificationResponse {
                 verified: false,
+                assurance: "none".to_string(),
                 transaction_digest: payload.transaction_digest.clone(),
                 checkpoint_sequence_number: payload.checkpoint_sequence_number,
                 mutated_objects_count: 0,
@@ -78,6 +83,7 @@ impl SuiAdapter {
         if payload.sender.trim().is_empty() || !payload.sender.starts_with("0x") {
             return Ok(SuiVerificationResponse {
                 verified: false,
+                assurance: "none".to_string(),
                 transaction_digest: payload.transaction_digest.clone(),
                 checkpoint_sequence_number: payload.checkpoint_sequence_number,
                 mutated_objects_count: 0,
@@ -89,6 +95,7 @@ impl SuiAdapter {
         if payload.validator_signatures.is_empty() {
             return Ok(SuiVerificationResponse {
                 verified: false,
+                assurance: "none".to_string(),
                 transaction_digest: payload.transaction_digest.clone(),
                 checkpoint_sequence_number: payload.checkpoint_sequence_number,
                 mutated_objects_count: 0,
@@ -100,6 +107,7 @@ impl SuiAdapter {
         if payload.gas_budget == 0 {
             return Ok(SuiVerificationResponse {
                 verified: false,
+                assurance: "none".to_string(),
                 transaction_digest: payload.transaction_digest.clone(),
                 checkpoint_sequence_number: payload.checkpoint_sequence_number,
                 mutated_objects_count: 0,
@@ -113,6 +121,7 @@ impl SuiAdapter {
             _ => {
                 return Ok(SuiVerificationResponse {
                     verified: false,
+                    assurance: "none".to_string(),
                     transaction_digest: payload.transaction_digest.clone(),
                     checkpoint_sequence_number: payload.checkpoint_sequence_number,
                     mutated_objects_count: 0,
@@ -132,6 +141,7 @@ impl SuiAdapter {
         ) {
             return Ok(SuiVerificationResponse {
                 verified: false,
+                assurance: "none".to_string(),
                 transaction_digest: payload.transaction_digest.clone(),
                 checkpoint_sequence_number: payload.checkpoint_sequence_number,
                 mutated_objects_count: 0,
@@ -156,6 +166,7 @@ impl SuiAdapter {
 
         Ok(SuiVerificationResponse {
             verified: true,
+            assurance: "anchored_checkpoint".to_string(),
             transaction_digest: payload.transaction_digest.clone(),
             checkpoint_sequence_number: payload.checkpoint_sequence_number,
             mutated_objects_count: payload.mutated_object_ids.len(),

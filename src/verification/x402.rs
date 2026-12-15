@@ -4,10 +4,13 @@
 //! agentic payment challenges, Schnorr/EIP-712 payment signatures, and satoshi
 //! payment commitments per CON-804 and AWS Bedrock AgentCore Payments specification.
 
+use hmac::{Hmac, KeyInit, Mac};
 use k256::schnorr::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+
+type HmacSha256 = Hmac<Sha256>;
 
 /// Canonical x402 V2 settlement verifier protocol identifier.
 pub const X402_VERIFIER_ID: &str = "x402-v2-settlement-verifier";
@@ -93,16 +96,30 @@ pub struct X402VerificationResponse {
     /// Nonce used for verification.
     pub nonce: String,
     /// Canonical settlement authorization token issued upon verification.
-    pub authorization_token: String,
+    /// Omitted when the node has no `X402_TOKEN_KEY`: an unkeyed token is a
+    /// public function of public fields and authorizes nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authorization_token: Option<String>,
 }
 
 /// Verifier instance for x402 V2 settlement rail payments.
 #[derive(Debug, Default, Clone)]
-pub struct X402PaymentVerifier;
+pub struct X402PaymentVerifier {
+    /// Key used to mint settlement authorization tokens. `None` disables token
+    /// issuance: an unkeyed digest is computable by anyone.
+    token_key: Option<Vec<u8>>,
+}
 
 impl X402PaymentVerifier {
     pub fn new() -> Self {
-        Self
+        Self::default()
+    }
+
+    /// Build a verifier that mints settlement tokens under `key`.
+    pub fn with_token_key(key: impl Into<Vec<u8>>) -> Self {
+        Self {
+            token_key: Some(key.into()),
+        }
     }
 
     /// Verifies an x402 V2 payment authorization proof payload.
@@ -247,12 +264,19 @@ impl X402PaymentVerifier {
                 X402Error::VerificationFailed(format!("x402 signature verification failed: {}", e))
             })?;
 
-        // Issue authorization token
-        let token_digest = Sha256::digest(
-            format!("auth:{}:{}", payload.nonce, hex::encode(msg_digest)).as_bytes(),
-        );
-        let authorization_token =
-            format!("x402:v2:{}:{}", payload.nonce, hex::encode(token_digest));
+        // The token is only meaningful if it is unforgeable, so it is keyed.
+        let authorization_token = self.token_key.as_ref().map(|key| {
+            let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts keys of any length");
+            mac.update(b"x402:v2:");
+            mac.update(payload.nonce.as_bytes());
+            mac.update(b":");
+            mac.update(hex::encode(msg_digest).as_bytes());
+            format!(
+                "x402:v2:{}:{}",
+                payload.nonce,
+                hex::encode(mac.finalize().into_bytes())
+            )
+        });
 
         Ok(X402VerificationResponse {
             protocol_id: X402_VERIFIER_ID.to_string(),
@@ -275,7 +299,7 @@ mod tests {
 
     #[test]
     fn test_x402_verification_valid_signature() {
-        let verifier = X402PaymentVerifier::new();
+        let verifier = X402PaymentVerifier::with_token_key(b"test-token-key".to_vec());
 
         let signing_key = SigningKey::from_bytes(&[0x05u8; 32].into()).unwrap();
         let verifying_key = signing_key.verifying_key();
@@ -320,7 +344,66 @@ mod tests {
         assert!(res.is_valid);
         assert_eq!(res.scheme, "x402");
         assert_eq!(res.amount_sats, 50000);
-        assert!(res.authorization_token.starts_with("x402:v2:"));
+        assert!(res
+            .authorization_token
+            .as_deref()
+            .unwrap()
+            .starts_with("x402:v2:"));
+    }
+
+    #[test]
+    fn unkeyed_verifier_issues_no_authorization_token() {
+        // The token is a digest of public fields. Without a key it is
+        // reproducible by anyone, so it must not be issued at all.
+        let verifier = X402PaymentVerifier::new();
+        let payload = valid_signed_payload();
+        let res = verifier.verify_payment_proof(&payload).unwrap();
+        assert!(res.is_valid);
+        assert!(res.authorization_token.is_none());
+    }
+
+    #[test]
+    fn authorization_token_depends_on_the_configured_key() {
+        let payload = valid_signed_payload();
+        let first = X402PaymentVerifier::with_token_key(b"key-one".to_vec())
+            .verify_payment_proof(&payload)
+            .unwrap()
+            .authorization_token;
+        let second = X402PaymentVerifier::with_token_key(b"key-two".to_vec())
+            .verify_payment_proof(&payload)
+            .unwrap()
+            .authorization_token;
+        assert!(first.is_some());
+        assert_ne!(first, second);
+    }
+
+    fn valid_signed_payload() -> X402PaymentPayload {
+        let signing_key = SigningKey::from_bytes(&[0x07u8; 32].into()).unwrap();
+        let verifying_key = signing_key.verifying_key();
+        let nonce = "nonce_1234567890abcdef";
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let expires_at = now + 3600;
+        let canonical_msg =
+            format!("x402:v2:x402:bitcoin_mainnet:1000:payer:payee:{nonce}:{now}:{expires_at}");
+        let msg_digest: [u8; 32] = Sha256::digest(canonical_msg.as_bytes()).into();
+        let signature = signing_key.sign_raw(&msg_digest, &[0x09u8; 32]).unwrap();
+        X402PaymentPayload {
+            protocol_id: X402_VERIFIER_ID.to_string(),
+            scheme: "x402".to_string(),
+            network: "bitcoin_mainnet".to_string(),
+            amount_sats: 1000,
+            payer: "payer".to_string(),
+            payee: "payee".to_string(),
+            nonce: nonce.to_string(),
+            timestamp: now,
+            expires_at,
+            public_key: hex::encode(verifying_key.to_bytes()),
+            signature: hex::encode(signature.to_bytes()),
+            payment_hash: None,
+        }
     }
 
     #[test]

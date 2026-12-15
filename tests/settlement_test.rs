@@ -14,7 +14,10 @@ use std::sync::Arc;
 use tower::ServiceExt;
 
 async fn build_test_app() -> Option<axum::Router> {
-    let config = Arc::new(Config::default_test());
+    let mut config = Config::default_test();
+    config.admin_api_token = Some("test-settlement-token".to_string());
+    config.x402_token_key = Some("test-x402-token-key".to_string());
+    let config = Arc::new(config);
 
     let storage = match Storage::from_config(&config).await {
         Ok(s) => Arc::new(s),
@@ -60,6 +63,7 @@ async fn rejects_missing_routing_policy() {
                 .method("POST")
                 .uri("/v1/settlement/trigger")
                 .header("Content-Type", "application/json")
+                .header("Authorization", "Bearer test-settlement-token")
                 .body(Body::from(
                     json!({
                         "source": "ISO20022",
@@ -98,6 +102,7 @@ async fn rejects_t1_non_ibc_routing_policy() {
                 .method("POST")
                 .uri("/v1/settlement/trigger")
                 .header("Content-Type", "application/json")
+                .header("Authorization", "Bearer test-settlement-token")
                 .body(Body::from(
                     json!({
                         "source": "ISO20022",
@@ -143,6 +148,7 @@ async fn allows_valid_approved_policy_payload() {
                 .method("POST")
                 .uri("/v1/settlement/trigger")
                 .header("Content-Type", "application/json")
+                .header("Authorization", "Bearer test-settlement-token")
                 .body(Body::from(
                     json!({
                         "source": "ISO20022",
@@ -184,7 +190,9 @@ async fn test_x402_v2_settlement_verification_endpoint() {
     use k256::schnorr::SigningKey;
     use sha2::{Digest, Sha256};
 
-    let config = Arc::new(Config::default_test());
+    let mut config = Config::default_test();
+    config.x402_token_key = Some("settlement-test-token-key".to_string());
+    let config = Arc::new(config);
     let storage = Arc::new(Storage::from_config_lazy(&config).unwrap());
     let nexus_state = Arc::new(NexusState::new());
     let executor = Arc::new(NexusExecutor::new(
@@ -270,4 +278,34 @@ async fn test_x402_v2_settlement_verification_endpoint() {
         .as_str()
         .unwrap()
         .starts_with("x402:v2:"));
+}
+
+#[tokio::test]
+async fn rejects_unauthenticated_settlement_trigger() {
+    let app = match build_test_app().await {
+        Some(app) => app,
+        None => return,
+    };
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/settlement/trigger")
+                .header("Content-Type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "source": "ISO20022",
+                        "external_id": "MSG-NO-AUTH",
+                        "payload": {"amount": 1, "currency": "USD"},
+                        "attestation": "TEE_FAKE"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }

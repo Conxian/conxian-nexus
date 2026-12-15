@@ -120,6 +120,12 @@ pub struct Config {
     pub redis_url: String,
     pub rest_port: u16,
     pub grpc_port: u16,
+    /// Host interface the REST/gRPC listeners bind to. Defaults to loopback so
+    /// a plaintext listener is not reachable from other hosts.
+    pub bind_addr: String,
+    /// Explicit opt-in to bind a cleartext listener to a non-loopback address.
+    /// Only set this when a TLS-terminating proxy is in front of the service.
+    pub allow_cleartext_bind: bool,
     pub stacks_node_rpc_url: String,
     pub stacks_node_ws_url: String,
     /// Bitcoin Core JSON-RPC endpoint; without it canonical BitVM verification
@@ -148,6 +154,8 @@ pub struct Config {
     pub worldid_app_id: String,
     pub worldid_api_url: String,
     pub zkml_vks: HashMap<String, String>,
+    pub zkcp_verifying_key: Option<String>,
+    pub x402_token_key: Option<String>,
     pub bitvm_groth16_trusted_registry: Option<BitvmGroth16TrustedRegistryConfig>,
     pub admin_api_token: Option<String>,
     pub admin_public_keys: Vec<String>,
@@ -165,6 +173,8 @@ impl fmt::Debug for Config {
             .field("redis_url", &"<redacted>")
             .field("rest_port", &self.rest_port)
             .field("grpc_port", &self.grpc_port)
+            .field("bind_addr", &self.bind_addr)
+            .field("allow_cleartext_bind", &self.allow_cleartext_bind)
             .field("stacks_node_rpc_url", &self.stacks_node_rpc_url)
             .field("stacks_node_ws_url", &self.stacks_node_ws_url)
             .field("dlc_oracle_pubkeys", &self.dlc_oracle_pubkeys)
@@ -186,6 +196,14 @@ impl fmt::Debug for Config {
             .field("worldid_app_id", &self.worldid_app_id)
             .field("worldid_api_url", &self.worldid_api_url)
             .field("zkml_vks", &"<redacted>")
+            .field(
+                "zkcp_verifying_key",
+                &self.zkcp_verifying_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "x402_token_key",
+                &self.x402_token_key.as_ref().map(|_| "<redacted>"),
+            )
             .field(
                 "bitvm_groth16_trusted_registry",
                 &self
@@ -223,6 +241,8 @@ impl Config {
             redis_url: DEFAULT_REDIS_URL.to_string(),
             rest_port: 3000,
             grpc_port: 50051,
+            bind_addr: "127.0.0.1".to_string(),
+            allow_cleartext_bind: false,
             stacks_node_rpc_url: DEFAULT_STACKS_NODE_RPC_URL.to_string(),
             stacks_node_ws_url: "wss://api.mainnet.hiro.so/extended/v1/ws".to_string(),
             dlc_oracle_pubkeys: vec![],
@@ -247,6 +267,8 @@ impl Config {
             worldid_app_id: "".to_string(),
             worldid_api_url: "https://developer.worldcoin.org".to_string(),
             zkml_vks: HashMap::new(),
+            zkcp_verifying_key: None,
+            x402_token_key: None,
             bitvm_groth16_trusted_registry: None,
             admin_api_token: None,
             admin_public_keys: vec![],
@@ -428,6 +450,9 @@ impl Config {
             Err(_) => !cfg!(debug_assertions),
         };
 
+        let zkcp_verifying_key = env::var("ZKCP_VERIFYING_KEY").ok();
+        let x402_token_key = env::var("X402_TOKEN_KEY").ok();
+
         let mut zkml_vks = HashMap::new();
         for (key, value) in env::vars() {
             if key.starts_with("ZKML_VK_B64_") {
@@ -460,6 +485,12 @@ impl Config {
             database_url,
             redis_url,
             rest_port: resolve_rest_port_with(|key| env::var(key))?,
+            bind_addr: env::var("NEXUS_BIND_ADDR")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "127.0.0.1".to_string()),
+            allow_cleartext_bind: env_flag("NEXUS_ALLOW_CLEARTEXT_BIND"),
             grpc_port: env::var("GRPC_PORT")
                 .unwrap_or_else(|_| "50051".to_string())
                 .parse()
@@ -485,6 +516,8 @@ impl Config {
             worldid_app_id,
             worldid_api_url,
             zkml_vks,
+            zkcp_verifying_key,
+            x402_token_key,
             bitvm_groth16_trusted_registry,
             admin_api_token,
             admin_public_keys,
@@ -521,6 +554,30 @@ fn resolve_rest_port_with(
     Ok(3000)
 }
 
+/// Whether a bind host is a loopback interface. Hostnames other than
+/// `localhost` are never treated as loopback: `127.example.com` may resolve
+/// anywhere, so only literal IPs are accepted.
+pub fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim();
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let literal = host.trim_start_matches('[').trim_end_matches(']');
+    literal
+        .parse::<std::net::IpAddr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false)
+}
+
+/// Format a host and port as a socket address, bracketing IPv6 literals.
+pub fn socket_addr(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
 pub fn env_flag(key: &str) -> bool {
     env::var(key).map(|v| parse_flag(&v)).unwrap_or(false)
 }
@@ -533,6 +590,22 @@ pub fn parse_flag(v: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bind_host_helpers_cover_ipv4_ipv6_and_hostnames() {
+        assert!(is_loopback_host("127.0.0.1"));
+        assert!(is_loopback_host("127.1.2.3"));
+        assert!(is_loopback_host("localhost"));
+        assert!(is_loopback_host("::1"));
+        assert!(is_loopback_host("[::1]"));
+        assert!(!is_loopback_host("0.0.0.0"));
+        assert!(!is_loopback_host("::"));
+        assert!(!is_loopback_host("nexus.internal"));
+        assert!(!is_loopback_host("127.example.com"));
+        assert_eq!(socket_addr("127.0.0.1", 3000), "127.0.0.1:3000");
+        assert_eq!(socket_addr("::1", 50051), "[::1]:50051");
+        assert_eq!(socket_addr("[::1]", 50051), "[::1]:50051");
+    }
 
     #[test]
     fn hosting_port_respects_explicit_override_and_rejects_invalid_values() {

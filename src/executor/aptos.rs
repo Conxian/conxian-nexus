@@ -29,6 +29,10 @@ pub struct AptosVerificationResponse {
     pub proof_nodes_count: usize,
     pub commitment_hash: String,
     pub error: Option<String>,
+    /// What this result actually establishes. `anchored_checkpoint` means the
+    /// claim matches a checkpoint this node pinned; it is not an inclusion
+    /// proof or a validator quorum.
+    pub assurance: String,
 }
 
 pub struct AptosAdapter {
@@ -66,6 +70,7 @@ impl AptosAdapter {
         {
             return Ok(AptosVerificationResponse {
                 verified: false,
+                assurance: "none".to_string(),
                 ledger_version: payload.ledger_version,
                 transaction_hash: payload.transaction_hash.clone(),
                 proof_nodes_count: 0,
@@ -77,6 +82,7 @@ impl AptosAdapter {
         if payload.state_root_hash.trim().is_empty() || !payload.state_root_hash.starts_with("0x") {
             return Ok(AptosVerificationResponse {
                 verified: false,
+                assurance: "none".to_string(),
                 ledger_version: payload.ledger_version,
                 transaction_hash: payload.transaction_hash.clone(),
                 proof_nodes_count: 0,
@@ -88,6 +94,7 @@ impl AptosAdapter {
         if payload.sender.trim().is_empty() || !payload.sender.starts_with("0x") {
             return Ok(AptosVerificationResponse {
                 verified: false,
+                assurance: "none".to_string(),
                 ledger_version: payload.ledger_version,
                 transaction_hash: payload.transaction_hash.clone(),
                 proof_nodes_count: 0,
@@ -99,6 +106,7 @@ impl AptosAdapter {
         if payload.proof_nodes.is_empty() {
             return Ok(AptosVerificationResponse {
                 verified: false,
+                assurance: "none".to_string(),
                 ledger_version: payload.ledger_version,
                 transaction_hash: payload.transaction_hash.clone(),
                 proof_nodes_count: 0,
@@ -115,6 +123,7 @@ impl AptosAdapter {
         ) {
             return Ok(AptosVerificationResponse {
                 verified: false,
+                assurance: "none".to_string(),
                 ledger_version: payload.ledger_version,
                 transaction_hash: payload.transaction_hash.clone(),
                 proof_nodes_count: 0,
@@ -137,6 +146,7 @@ impl AptosAdapter {
 
         Ok(AptosVerificationResponse {
             verified: true,
+            assurance: "anchored_checkpoint".to_string(),
             ledger_version: payload.ledger_version,
             transaction_hash: payload.transaction_hash.clone(),
             proof_nodes_count: payload.proof_nodes.len(),

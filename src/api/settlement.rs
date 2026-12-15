@@ -486,9 +486,15 @@ pub fn settlement_routes() -> Router<AppState> {
 
 /// [CON-804] Verifies x402 V2 HTTP payment authorization proofs.
 pub async fn verify_x402_settlement_handler(
+    State(state): State<AppState>,
     Json(payload): Json<crate::verification::X402PaymentPayload>,
 ) -> impl IntoResponse {
-    let verifier = crate::verification::X402PaymentVerifier::new();
+    let verifier = match state.config.x402_token_key.as_deref() {
+        Some(key) if !key.trim().is_empty() => {
+            crate::verification::X402PaymentVerifier::with_token_key(key.trim().as_bytes())
+        }
+        _ => crate::verification::X402PaymentVerifier::new(),
+    };
     match verifier.verify_payment_proof(&payload) {
         Ok(res) => (StatusCode::OK, Json(res)).into_response(),
         Err(e) => (
@@ -501,6 +507,7 @@ pub async fn verify_x402_settlement_handler(
 
 pub async fn settlement_trigger_handler(
     State(state): State<AppState>,
+    _credential: crate::api::auth::ApiWriteCredential,
     Json(payload): Json<ExternalSettlementTrigger>,
 ) -> impl IntoResponse {
     tracing::info!(

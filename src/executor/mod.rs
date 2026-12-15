@@ -4,6 +4,7 @@ pub mod bitvm_groth16;
 pub mod canonical_bitvm;
 pub mod cosmos;
 pub mod evm;
+pub mod evm_mpt;
 pub mod fedimint;
 pub mod lightning;
 pub mod rgb;

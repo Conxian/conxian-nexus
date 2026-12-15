@@ -278,6 +278,16 @@ async fn authenticated_http_workflow_commits_then_reads_back_canonical_receipts(
         .unwrap();
     let mut config = Config::default_test();
     config.admin_api_token = Some("workflow-conformance-token".into());
+    // Dual approvals are verified against configured keys, so the fixture has
+    // to hold real ones and sign the canonical message for each command.
+    let approver_keys = [
+        k256::ecdsa::SigningKey::from_slice(&[7u8; 32]).unwrap(),
+        k256::ecdsa::SigningKey::from_slice(&[9u8; 32]).unwrap(),
+    ];
+    config.admin_public_keys = approver_keys
+        .iter()
+        .map(|key| hex::encode(key.verifying_key().to_sec1_bytes()))
+        .collect();
     let config = Arc::new(config);
     let storage = Arc::new(Storage {
         pg_pool: pool,
@@ -305,6 +315,12 @@ async fn authenticated_http_workflow_commits_then_reads_back_canonical_receipts(
     let app = Router::new()
         .nest("/admin/v1", admin_routes(state.clone()))
         .with_state(state);
+    fn sign_all(keys: &[k256::ecdsa::SigningKey], message: &str) -> Vec<String> {
+        use k256::ecdsa::{signature::Signer, Signature};
+        keys.iter()
+            .map(|key| hex::encode(Signer::<Signature>::sign(key, message.as_bytes()).to_der()))
+            .collect()
+    }
     async fn call(
         app: &Router,
         method: &str,
@@ -330,7 +346,15 @@ async fn authenticated_http_workflow_commits_then_reads_back_canonical_receipts(
         let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
         (status, serde_json::from_slice(&body).unwrap())
     }
-    let payload = serde_json::json!({"artifactId":"http-artifact", "requestedBy":"fixture-operator", "signatures":["fixture-signature-1", "fixture-signature-2"]});
+    let approve_release = conxian_nexus::api::admin::canonical_message(
+        "approve_release",
+        &["http-artifact", "fixture-operator"],
+    );
+    let payload = serde_json::json!({
+        "artifactId": "http-artifact",
+        "requestedBy": "fixture-operator",
+        "signatures": sign_all(&approver_keys, &approve_release),
+    });
     let (status, receipt) = call(
         &app,
         "POST",
@@ -355,7 +379,16 @@ async fn authenticated_http_workflow_commits_then_reads_back_canonical_receipts(
     assert_eq!(status, StatusCode::OK);
     assert_eq!(releases["releases"][0]["name"], "http-artifact");
     assert_eq!(releases["releases"][0]["status"], "in_review");
-    let decision = serde_json::json!({"artifactId":"http-artifact", "actorId":"fixture-operator", "decision":"approve", "signatures":["fixture-signature-1", "fixture-signature-2"]});
+    let release_decision = conxian_nexus::api::admin::canonical_message(
+        "release_decision",
+        &["http-artifact", "approve", "fixture-operator"],
+    );
+    let decision = serde_json::json!({
+        "artifactId": "http-artifact",
+        "actorId": "fixture-operator",
+        "decision": "approve",
+        "signatures": sign_all(&approver_keys, &release_decision),
+    });
     let (status, decided) = call(
         &app,
         "POST",
