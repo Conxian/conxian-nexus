@@ -103,8 +103,8 @@ This document establishes the official research map, cryptographic specification
 - **Verification Path**: Pending upgrade invoices map `invoice_id -> (api_key, target_tier, amount_sats)` inside Redis with 3600s TTL. Payment verification inspects persistent settlement state and migrates the API key tier (`apikey:<api_key>` field `tier`).
 
 ### 7.2 gRPC Production Authorization & Storage Validation
-- **Architecture**: gRPC authentication via `grpc_auth_interceptor` and `NexusGrpcService::check_auth`.
-- **Enforcement Path**: Rejects unauthenticated metadata, enforces key length bounds (>= 16 chars), fails closed on Redis connection drops, and performs production credential lookup against Redis (`apikey:<api_key>`).
+- **Architecture**: Every gRPC handler calls `NexusGrpcService::check_auth`, which is the single authorization path. The old `grpc_auth_interceptor` was removed: it accepted any 16-character key and a universal `dev-mode` value without a credential lookup.
+- **Enforcement Path**: Rejects unauthenticated metadata, rejects `dev-mode`, fails closed on Redis connection drops, and performs production credential lookup against Redis (`apikey:<api_key>`). The `valid_grpc_test_api_key_123` bypass exists only under `cfg(debug_assertions)` and only when `NEXUS_GRPC_TEST_BYPASS` is set, so a release binary cannot honour it.
 
 ## 8. Best Candidate Initialization Specifications
 
