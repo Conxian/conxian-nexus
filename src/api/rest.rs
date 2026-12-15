@@ -728,6 +728,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn start_rest_server_refuses_non_loopback_cleartext_bind() {
+        let mut config = Config::default_test();
+        config.redis_url = "redis://127.0.0.1:1/".into();
+        config.bind_addr = "0.0.0.0".into();
+        config.allow_cleartext_bind = false;
+        let config = Arc::new(config);
+        let storage = Arc::new(Storage::from_config_lazy(&config).unwrap());
+        let nexus_state = Arc::new(NexusState::new());
+        let executor = Arc::new(NexusExecutor::new(
+            storage.clone(),
+            RGBRolloutMode::Disabled,
+            HashSet::new(),
+        ));
+        let tableland = Arc::new(TablelandAdapter::new(
+            storage.clone(),
+            config.tableland_base_url.clone(),
+        ));
+
+        let error = start_rest_server(
+            storage,
+            nexus_state,
+            executor,
+            None,
+            tableland,
+            None,
+            None,
+            0,
+            config,
+        )
+        .await
+        .expect_err("non-loopback cleartext bind must fail closed");
+        assert!(error.to_string().contains("refusing"));
+    }
+
+    #[tokio::test]
     async fn test_health_check() {
         let app = test_router_with_state(true, RGBRolloutMode::Disabled, HashSet::new()).await;
 
