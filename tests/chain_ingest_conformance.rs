@@ -87,15 +87,26 @@ async fn ingestion_records_committed_height_and_reorgs_orphan_replaced_blocks() 
         "no committed observation before ingestion"
     );
 
-    persist_burn_blocks(&storage, &[burn("0xburn1", 974000)])
+    let first = persist_burn_blocks(&storage, &[burn("0xburn1", 974000)])
         .await
         .unwrap();
+    assert_eq!(first.new_leaves, vec!["0xburn1".to_string()]);
+    assert!(!first.reorged);
     assert_eq!(processed_burn_height(&storage).await.unwrap(), Some(974000));
 
-    // Reorg: a different burn block at the same height replaces the first.
-    persist_burn_blocks(&storage, &[burn("0xburn1b", 974000)])
+    // Re-persisting an observed block adds no state leaf.
+    let again = persist_burn_blocks(&storage, &[burn("0xburn1", 974000)])
         .await
         .unwrap();
+    assert!(again.new_leaves.is_empty());
+    assert!(!again.reorged);
+
+    // Reorg: a different burn block at the same height replaces the first.
+    let reorg = persist_burn_blocks(&storage, &[burn("0xburn1b", 974000)])
+        .await
+        .unwrap();
+    assert!(reorg.reorged);
+    assert_eq!(reorg.new_leaves, vec!["0xburn1b".to_string()]);
     let rows: Vec<(String, String)> =
         sqlx::query_as("SELECT hash, state FROM stacks_blocks ORDER BY hash")
             .fetch_all(&storage.pg_pool)

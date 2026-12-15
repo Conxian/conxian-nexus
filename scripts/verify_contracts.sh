@@ -24,6 +24,14 @@ else
         fi
     done
 
+    # [CWE-346] Ownership checks must use contract-caller: tx-sender stays the
+    # original sender across contract calls, so a contract invoked by the owner
+    # could act as the owner.
+    if grep -n "asserts!.*tx-sender" $CLAR_FILES; then
+        echo "  - ERROR: owner checks must use contract-caller, not tx-sender"
+        HAS_ERROR=1
+    fi
+
     if [ $HAS_ERROR -ne 0 ]; then
         echo "FAIL: One or more Clarity contracts failed verification."
         false

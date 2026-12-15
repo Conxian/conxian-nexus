@@ -7,7 +7,7 @@
 
 (define-public (update-state-root (new-root (buff 32)))
     (begin
-        (asserts! (is-eq tx-sender (var-get contract-owner)) ERR_UNAUTHORIZED)
+        (asserts! (is-eq contract-caller (var-get contract-owner)) ERR_UNAUTHORIZED)
         (ok (var-set last-state-root new-root))
     )
 )
@@ -18,7 +18,7 @@
 
 (define-public (set-owner (new-owner principal))
     (begin
-        (asserts! (is-eq tx-sender (var-get contract-owner)) ERR_UNAUTHORIZED)
+        (asserts! (is-eq contract-caller (var-get contract-owner)) ERR_UNAUTHORIZED)
         (ok (var-set contract-owner new-owner))
     )
 )

@@ -11,11 +11,9 @@ on:
         required: true
         type: string
 
+# Default deny: jobs that publish declare the extra scopes they need.
 permissions:
-  contents: write
-  packages: write
-  attestations: write
-  id-token: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -27,10 +25,34 @@ env:
 
 jobs:
   # ============================================================
+  # Stage 0: Release ref guard
+  # ============================================================
+  guard:
+    name: Verify release ref is on main
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        fetch-depth: 0
+    - name: Require the tagged commit to be contained in main
+      if: github.event_name == 'push'
+      shell: bash
+      run: |
+        git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+        if ! git merge-base --is-ancestor "${GITHUB_SHA}" refs/remotes/origin/main; then
+          echo "::error::Tag ${GITHUB_REF_NAME} points at ${GITHUB_SHA}, which is not contained in main" >&2
+          exit 1
+        fi
+        echo "Tag ${GITHUB_REF_NAME} is on main"
+
+  # ============================================================
   # Stage 1: Hygiene & Contamination Guard
   # ============================================================
   hygiene:
     name: Repo Hygiene & Contamination Guard
+    needs: guard
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

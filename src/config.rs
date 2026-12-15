@@ -124,6 +124,9 @@ pub struct Config {
     pub stacks_node_ws_url: String,
     /// Bitcoin Core JSON-RPC endpoint; without it canonical BitVM verification
     /// has no trusted block hash and stays disabled.
+    /// BIP-340 oracle keys (hex) whose DLC attestations this node accepts.
+    /// Empty means no CET outcome can be verified.
+    pub dlc_oracle_pubkeys: Vec<String>,
     pub bitcoin_rpc_url: Option<String>,
     pub bitcoin_rpc_user: Option<String>,
     pub bitcoin_rpc_password: Option<String>,
@@ -164,6 +167,7 @@ impl fmt::Debug for Config {
             .field("grpc_port", &self.grpc_port)
             .field("stacks_node_rpc_url", &self.stacks_node_rpc_url)
             .field("stacks_node_ws_url", &self.stacks_node_ws_url)
+            .field("dlc_oracle_pubkeys", &self.dlc_oracle_pubkeys)
             .field("bitcoin_rpc_url", &self.bitcoin_rpc_url)
             .field("bitcoin_rpc_user", &self.bitcoin_rpc_user)
             .field(
@@ -221,6 +225,7 @@ impl Config {
             grpc_port: 50051,
             stacks_node_rpc_url: DEFAULT_STACKS_NODE_RPC_URL.to_string(),
             stacks_node_ws_url: "wss://api.mainnet.hiro.so/extended/v1/ws".to_string(),
+            dlc_oracle_pubkeys: vec![],
             bitcoin_rpc_url: None,
             bitcoin_rpc_user: None,
             bitcoin_rpc_password: None,
@@ -325,6 +330,16 @@ impl Config {
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty())
         };
+        let dlc_oracle_pubkeys = env::var("DLC_ORACLE_PUBKEYS")
+            .ok()
+            .map(|value| {
+                value
+                    .split(',')
+                    .map(|key| key.trim().to_string())
+                    .filter(|key| !key.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
         let bitcoin_rpc_url = optional_env("BITCOIN_RPC_URL");
         let bitcoin_rpc_user = optional_env("BITCOIN_RPC_USER");
         let bitcoin_rpc_password = optional_env("BITCOIN_RPC_PASSWORD");
@@ -451,6 +466,7 @@ impl Config {
                 .context("Invalid GRPC_PORT")?,
             stacks_node_rpc_url,
             stacks_node_ws_url,
+            dlc_oracle_pubkeys,
             bitcoin_rpc_url,
             bitcoin_rpc_user,
             bitcoin_rpc_password,

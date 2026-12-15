@@ -20,6 +20,8 @@ use uuid::Uuid;
 
 lazy_static::lazy_static! {
     static ref CREDENTIALS: Mutex<HashMap<String, CredentialRecord>> = Mutex::new(HashMap::new());
+    static ref CHALLENGES: Mutex<HashMap<String, std::time::Instant>> =
+        Mutex::new(HashMap::new());
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -89,12 +91,43 @@ pub struct GovernanceDecisionRequest {
 #[derive(Deserialize, Debug, Serialize)]
 pub struct AdminLoginRequest {
     pub session_name: String,
+    /// Server-issued, single-use challenge from `GET /v1/admin/challenge`.
+    #[serde(default)]
+    pub challenge: Option<String>,
     pub signatures: Option<Vec<String>>,
     pub second_approver: Option<String>,
 }
 
+const CHALLENGE_TTL: std::time::Duration = std::time::Duration::from_secs(120);
+
+fn issue_challenge() -> String {
+    let challenge = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let mut challenges = CHALLENGES.lock().unwrap();
+    challenges.retain(|_, issued| issued.elapsed() < CHALLENGE_TTL);
+    challenges.insert(challenge.clone(), std::time::Instant::now());
+    challenge
+}
+
+/// A challenge is valid exactly once: a replayed login signature pair can
+/// never mint a second credential.
+fn consume_challenge(challenge: &str) -> bool {
+    let mut challenges = CHALLENGES.lock().unwrap();
+    match challenges.remove(challenge) {
+        Some(issued) => issued.elapsed() < CHALLENGE_TTL,
+        None => false,
+    }
+}
+
+async fn challenge_handler() -> Json<Value> {
+    Json(json!({
+        "challenge": issue_challenge(),
+        "expires_in_seconds": CHALLENGE_TTL.as_secs(),
+    }))
+}
+
 pub fn admin_routes(state: crate::api::rest::AppState) -> Router<crate::api::rest::AppState> {
     Router::new()
+        .route("/challenge", get(challenge_handler))
         .route("/login", post(login_handler))
         .route("/status", get(get_protected_status))
         .route("/releases", get(list_releases))
@@ -338,7 +371,9 @@ pub trait DualSignatureRequest {
             }
         }
 
-        let mut verified_count = 0;
+        // Count distinct trusted keys, not distinct signatures: one admin key
+        // can produce many valid signatures for the same message.
+        let mut verified_signers: HashSet<usize> = HashSet::new();
         let msg = self.approval_message();
 
         for sig_hex in sig_strings {
@@ -352,7 +387,7 @@ pub trait DualSignatureRequest {
                 Err(_) => continue,
             };
 
-            for pk_hex in &config.admin_public_keys {
+            for (key_index, pk_hex) in config.admin_public_keys.iter().enumerate() {
                 let pk_bytes = match hex::decode(pk_hex) {
                     Ok(b) => b,
                     Err(_) => continue,
@@ -364,18 +399,18 @@ pub trait DualSignatureRequest {
                 };
 
                 if vk.verify(msg.as_bytes(), &signature).is_ok() {
-                    verified_count += 1;
+                    verified_signers.insert(key_index);
                     break;
                 }
             }
         }
 
-        if verified_count < 2 {
+        if verified_signers.len() < 2 {
             return Err((
                 StatusCode::UNAUTHORIZED,
                 Json(json!({
                     "error": "cryptographic_verification_failed",
-                    "message": format!("Only {} of 2 required signatures verified against trusted admin_public_keys (NIP-004).", verified_count)
+                    "message": format!("Only {} distinct admin key(s) verified; two independent approvers are required (NIP-004).", verified_signers.len())
                 })),
             ));
         }
@@ -428,7 +463,11 @@ impl DualSignatureRequest for GovernanceDecisionRequest {
 
 impl DualSignatureRequest for AdminLoginRequest {
     fn approval_message(&self) -> String {
-        format!("admin_login:{}", self.session_name)
+        format!(
+            "admin_login:{}:{}",
+            self.session_name,
+            self.challenge.as_deref().unwrap_or("")
+        )
     }
     fn second_approver(&self) -> &Option<String> {
         &self.second_approver
@@ -443,6 +482,32 @@ async fn login_handler(
     State(state): State<crate::api::rest::AppState>,
     Json(payload): Json<AdminLoginRequest>,
 ) -> Result<Json<Value>, Response> {
+    let challenge = payload
+        .challenge
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({
+                    "error": "missing_challenge",
+                    "message": "request a single-use challenge from GET /v1/admin/challenge and sign it"
+                })),
+            )
+                .into_response()
+        })?;
+    if !consume_challenge(challenge) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "error": "invalid_challenge",
+                "message": "challenge is unknown, expired, or already used"
+            })),
+        )
+            .into_response());
+    }
+
     payload
         .validate_dual_signature(&state.config)
         .map_err(|(code, json)| (code, json).into_response())?;
@@ -1035,31 +1100,8 @@ mod cryptographic_hardening_tests {
         assert!(result.is_err());
     }
 
-    #[tokio::test]
-    async fn test_admin_login_success() {
-        let sk1 = SigningKey::from_slice(&[1u8; 32]).unwrap();
-        let sk2 = SigningKey::from_slice(&[2u8; 32]).unwrap();
-        let pk1_hex = hex::encode(sk1.verifying_key().to_sec1_bytes());
-        let pk2_hex = hex::encode(sk2.verifying_key().to_sec1_bytes());
-
-        let mut config = crate::config::Config::default_test();
-        config.admin_public_keys = vec![pk1_hex, pk2_hex];
-
-        let login_req = AdminLoginRequest {
-            session_name: "test_session".to_string(),
-            signatures: None,
-            second_approver: None,
-        };
-        let msg = login_req.approval_message();
-        let sig1 = hex::encode(Signer::<Signature>::sign(&sk1, msg.as_bytes()).to_der());
-        let sig2 = hex::encode(Signer::<Signature>::sign(&sk2, msg.as_bytes()).to_der());
-
-        let login_req_with_sigs = AdminLoginRequest {
-            signatures: Some(vec![sig1, sig2]),
-            ..login_req
-        };
-
-        let state = crate::api::rest::AppState {
+    fn admin_state(config: crate::config::Config) -> crate::api::rest::AppState {
+        crate::api::rest::AppState {
             storage: crate::storage::Storage::for_tests(),
             nexus_state: std::sync::Arc::new(crate::state::NexusState::new()),
             executor: std::sync::Arc::new(crate::executor::NexusExecutor::new(
@@ -1070,19 +1112,99 @@ mod cryptographic_hardening_tests {
             oracle: None,
             tableland: std::sync::Arc::new(crate::storage::tableland::TablelandAdapter::new(
                 crate::storage::Storage::for_tests(),
-                "http://localhost".to_string(),
+                "test".to_string(),
             )),
             kwil: None,
             nostr: None,
             gateway_url: None,
             http_client: reqwest::Client::new(),
             config: std::sync::Arc::new(config),
-        };
+        }
+    }
 
-        let response = login_handler(State(state), Json(login_req_with_sigs)).await;
+    fn login_config() -> crate::config::Config {
+        let sk1 = SigningKey::from_slice(&[1u8; 32]).unwrap();
+        let sk2 = SigningKey::from_slice(&[2u8; 32]).unwrap();
+        let mut config = crate::config::Config::default_test();
+        config.admin_public_keys = vec![
+            hex::encode(sk1.verifying_key().to_sec1_bytes()),
+            hex::encode(sk2.verifying_key().to_sec1_bytes()),
+        ];
+        config
+    }
+
+    fn signed_login(challenge: Option<String>, keys: &[SigningKey]) -> AdminLoginRequest {
+        let request = AdminLoginRequest {
+            session_name: "test_session".to_string(),
+            challenge,
+            signatures: None,
+            second_approver: None,
+        };
+        let msg = request.approval_message();
+        let signatures = keys
+            .iter()
+            .map(|key| hex::encode(Signer::<Signature>::sign(key, msg.as_bytes()).to_der()))
+            .collect();
+        AdminLoginRequest {
+            signatures: Some(signatures),
+            ..request
+        }
+    }
+
+    #[tokio::test]
+    async fn test_admin_login_requires_challenge_and_two_distinct_keys() {
+        let sk1 = SigningKey::from_slice(&[1u8; 32]).unwrap();
+        let sk2 = SigningKey::from_slice(&[2u8; 32]).unwrap();
+
+        // No challenge: rejected before any signature is considered.
+        let response = login_handler(
+            State(admin_state(login_config())),
+            Json(signed_login(None, &[sk1.clone(), sk2.clone()])),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        // One admin key cannot satisfy the two-approver rule.
+        let challenge = issue_challenge();
+        let response = login_handler(
+            State(admin_state(login_config())),
+            Json(signed_login(Some(challenge), &[sk1.clone(), sk1.clone()])),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            response.status(),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+        ));
+
+        // A challenge is single use: replaying the signed pair fails.
+        let challenge = issue_challenge();
+        let request = signed_login(Some(challenge.clone()), &[sk1.clone(), sk2.clone()]);
+        let response = login_handler(State(admin_state(login_config())), Json(request)).await;
         assert!(response.is_ok());
-        let body = response.unwrap();
-        assert_eq!(body["status"], "success");
-        assert!(body["credential"].as_str().unwrap().starts_with("nx_key_"));
+        let response = login_handler(
+            State(admin_state(login_config())),
+            Json(signed_login(Some(challenge), &[sk1.clone(), sk2.clone()])),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        // Fresh challenge with two distinct keys succeeds.
+        let response = login_handler(
+            State(admin_state(login_config())),
+            Json(signed_login(
+                Some(issue_challenge()),
+                &[sk1.clone(), sk2.clone()],
+            )),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response["status"], "success");
+        assert!(response["credential"]
+            .as_str()
+            .unwrap()
+            .starts_with("nx_key_"));
     }
 }
