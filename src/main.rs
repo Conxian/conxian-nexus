@@ -12,7 +12,7 @@ use conxian_nexus::executor::NexusExecutor;
 use conxian_nexus::executor::{
     bitvm_groth16::CanonicalStateTransitionVerifier,
     canonical_bitvm::{
-        CanonicalBitvmService, PostgresCanonicalBitvmReceiptStore, StacksBitcoinHeightProvider,
+        BitcoinRpcTipProvider, CanonicalBitvmService, PostgresCanonicalBitvmReceiptStore,
     },
 };
 use conxian_nexus::oracle::OracleService;
@@ -150,19 +150,30 @@ async fn main() -> anyhow::Result<()> {
         let (expected_network, registry) = registry_config
             .build_registry()
             .context("Failed to construct canonical BitVM trusted registry")?;
-        let service = CanonicalBitvmService::new(
-            Arc::new(CanonicalStateTransitionVerifier::new(Arc::new(registry))),
-            expected_network,
-            Arc::new(StacksBitcoinHeightProvider::new(
-                config.stacks_node_rpc_url.clone(),
-            )),
-            Arc::new(PostgresCanonicalBitvmReceiptStore::new(storage.clone())),
-        );
-        executor = executor.with_canonical_bitvm_service(Arc::new(service));
-        tracing::info!(
-            "Canonical BitVM registry loaded with Stacks-derived Bitcoin height provider (RPC: {})",
-            config.stacks_node_rpc_url
-        );
+        match &config.bitcoin_rpc_url {
+            Some(url) => {
+                let service = CanonicalBitvmService::new(
+                    Arc::new(CanonicalStateTransitionVerifier::new(Arc::new(registry))),
+                    expected_network,
+                    Arc::new(BitcoinRpcTipProvider::new(
+                        url.clone(),
+                        config.bitcoin_rpc_user.clone(),
+                        config.bitcoin_rpc_password.clone(),
+                    )),
+                    Arc::new(PostgresCanonicalBitvmReceiptStore::new(storage.clone())),
+                )
+                .with_trust_anchors(executor.trust_anchors());
+                executor = executor.with_canonical_bitvm_service(Arc::new(service));
+                tracing::info!(
+                    "Canonical BitVM registry loaded with Bitcoin Core tip provider (RPC: {url})"
+                );
+            }
+            None => {
+                tracing::warn!(
+                    "Canonical BitVM verification disabled: BITCOIN_RPC_URL is not configured, so no trusted Bitcoin block hash is available"
+                );
+            }
+        }
     } else {
         tracing::info!(
             "Canonical BitVM verification unavailable: NEXUS_BITVM_GROTH16_TRUSTED_REGISTRY_JSON is not configured"

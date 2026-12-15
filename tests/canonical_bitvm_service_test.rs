@@ -28,13 +28,14 @@ use conxian_nexus::executor::bitvm_groth16::{
 use conxian_nexus::executor::canonical_bitvm::{
     AuditPersistOutcome, CanonicalBitvmAuditError, CanonicalBitvmAuditRecord,
     CanonicalBitvmReceiptStore, CanonicalBitvmService, CanonicalBitvmServiceError,
-    TrustedBitcoinHeightProvider, TrustedHeightError,
+    TrustedBitcoinHeightProvider, TrustedBitcoinTip, TrustedHeightError,
 };
 use conxian_nexus::executor::rgb::RGBRolloutMode;
 use conxian_nexus::executor::NexusExecutor;
 use conxian_nexus::state::NexusState;
 use conxian_nexus::storage::tableland::TablelandAdapter;
 use conxian_nexus::storage::Storage;
+use conxian_nexus::verification::trust::{AnchorChain, TrustAnchor, TrustAnchorRegistry};
 use futures_util::future::BoxFuture;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
@@ -136,12 +137,34 @@ fn verifier(config: TrustedVerificationKeyConfig) -> Arc<CanonicalStateTransitio
     Arc::new(CanonicalStateTransitionVerifier::new(Arc::new(registry)))
 }
 
-struct FixedHeight(Result<u64, TrustedHeightError>);
+struct FixedTip(Result<TrustedBitcoinTip, TrustedHeightError>);
 
-impl TrustedBitcoinHeightProvider for FixedHeight {
+impl TrustedBitcoinHeightProvider for FixedTip {
     fn current_height(&self) -> BoxFuture<'_, Result<u64, TrustedHeightError>> {
+        let tip = self.0.clone();
+        Box::pin(async move { tip.map(|tip| tip.height) })
+    }
+
+    fn trusted_tip(&self) -> BoxFuture<'_, Result<TrustedBitcoinTip, TrustedHeightError>> {
         Box::pin(async { self.0.clone() })
     }
+}
+
+fn tip(height: u64, block_hash: [u8; 32]) -> Result<TrustedBitcoinTip, TrustedHeightError> {
+    Ok(TrustedBitcoinTip { height, block_hash })
+}
+
+fn fixture_anchors() -> Arc<TrustAnchorRegistry> {
+    Arc::new(
+        TrustAnchorRegistry::new()
+            .with_anchor(TrustAnchor::new(
+                AnchorChain::Bitcoin,
+                840_000,
+                "",
+                hex::encode([0x33; 32]),
+            ))
+            .unwrap(),
+    )
 }
 
 #[derive(Default)]
@@ -183,15 +206,18 @@ impl CanonicalBitvmReceiptStore for MemoryStore {
 
 fn service(
     fixture: &Fixture,
-    height: Result<u64, TrustedHeightError>,
+    tip: Result<TrustedBitcoinTip, TrustedHeightError>,
     store: Arc<dyn CanonicalBitvmReceiptStore>,
 ) -> Arc<CanonicalBitvmService> {
-    Arc::new(CanonicalBitvmService::new(
-        verifier(fixture.vk_config.clone()),
-        BitcoinNetwork::Regtest,
-        Arc::new(FixedHeight(height)),
-        store,
-    ))
+    Arc::new(
+        CanonicalBitvmService::new(
+            verifier(fixture.vk_config.clone()),
+            BitcoinNetwork::Regtest,
+            Arc::new(FixedTip(tip)),
+            store,
+        )
+        .with_trust_anchors(fixture_anchors()),
+    )
 }
 
 fn envelope_json(envelope: &GatewayGroth16Envelope) -> Value {
@@ -286,7 +312,7 @@ fn runtime_registry_config_builds_and_rejects_bad_material() {
 async fn service_persists_before_success_and_exact_retry_is_idempotent() {
     let fixture = fixture();
     let store = Arc::new(MemoryStore::default());
-    let service = service(&fixture, Ok(840_100), store.clone());
+    let service = service(&fixture, tip(840_100, [0x44; 32]), store.clone());
     let first = service
         .verify_and_persist(&fixture.transition, &fixture.envelope)
         .await
@@ -309,7 +335,7 @@ async fn service_fails_closed_for_audit_network_and_height_errors() {
         ..MemoryStore::default()
     });
     assert!(matches!(
-        service(&fixture, Ok(840_100), failing)
+        service(&fixture, tip(840_100, [0x44; 32]), failing)
             .verify_and_persist(&fixture.transition, &fixture.envelope)
             .await,
         Err(CanonicalBitvmServiceError::Audit(
@@ -321,7 +347,7 @@ async fn service_fails_closed_for_audit_network_and_height_errors() {
         ..MemoryStore::default()
     });
     assert!(matches!(
-        service(&fixture, Ok(840_100), conflict)
+        service(&fixture, tip(840_100, [0x44; 32]), conflict)
             .verify_and_persist(&fixture.transition, &fixture.envelope)
             .await,
         Err(CanonicalBitvmServiceError::Audit(
@@ -344,10 +370,46 @@ async fn service_fails_closed_for_audit_network_and_height_errors() {
     let mut wrong_network = fixture.envelope.clone();
     wrong_network.block_context.network = BitcoinNetwork::Mainnet;
     assert!(matches!(
-        service(&fixture, Ok(840_100), Arc::new(MemoryStore::default()))
-            .verify_and_persist(&fixture.transition, &wrong_network)
-            .await,
+        service(
+            &fixture,
+            tip(840_100, [0x44; 32]),
+            Arc::new(MemoryStore::default())
+        )
+        .verify_and_persist(&fixture.transition, &wrong_network)
+        .await,
         Err(CanonicalBitvmServiceError::NetworkMismatch { .. })
+    ));
+}
+
+#[tokio::test]
+async fn service_rejects_a_fabricated_anchor_block_hash() {
+    let fixture = fixture();
+
+    // The envelope claims to be anchored at the trusted tip, but with a hash
+    // the tip does not have.
+    assert!(matches!(
+        service(
+            &fixture,
+            tip(840_000, [0x55; 32]),
+            Arc::new(MemoryStore::default())
+        )
+        .verify_and_persist(&fixture.transition, &fixture.envelope)
+        .await,
+        Err(CanonicalBitvmServiceError::BlockHashMismatch { height: 840_000 })
+    ));
+
+    // A historical anchor with no matching operator anchor is not trusted.
+    let unanchored = Arc::new(CanonicalBitvmService::new(
+        verifier(fixture.vk_config.clone()),
+        BitcoinNetwork::Regtest,
+        Arc::new(FixedTip(tip(840_100, [0x44; 32]))),
+        Arc::new(MemoryStore::default()),
+    ));
+    assert!(matches!(
+        unanchored
+            .verify_and_persist(&fixture.transition, &fixture.envelope)
+            .await,
+        Err(CanonicalBitvmServiceError::BlockHashUnanchored { height: 840_000 })
     ));
 }
 
@@ -361,7 +423,7 @@ async fn canonical_http_success_unavailable_and_body_limit_are_typed() {
     });
     let response = test_app(Some(service(
         &fixture,
-        Ok(840_100),
+        tip(840_100, [0x44; 32]),
         Arc::new(MemoryStore::default()),
     )))
     .oneshot(
