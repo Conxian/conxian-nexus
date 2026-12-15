@@ -12,6 +12,7 @@ pub mod stacks;
 pub mod sui;
 
 use crate::storage::Storage;
+use crate::verification::trust::TrustAnchorRegistry;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -133,7 +134,7 @@ impl NexusExecutor {
         let sui_adapter = sui::SuiAdapter::new(storage.clone());
         let aptos_adapter = aptos::AptosAdapter::new(storage.clone());
         let bitvm3_verifier = bitvm3::Bitvm3Verifier;
-        Self {
+        let executor = Self {
             storage,
             latest_event_time_cache: Mutex::new(None),
             rgb_adapter,
@@ -149,7 +150,33 @@ impl NexusExecutor {
             bitvm3_verifier,
             require_attestation: default_require_attestation(),
             trusted_enclave_measurements: std::collections::HashSet::new(),
-        }
+        };
+
+        let anchors = match TrustAnchorRegistry::from_env() {
+            Ok(anchors) => anchors,
+            Err(error) => {
+                tracing::error!(
+                    error = %error,
+                    "invalid NEXUS_TRUST_ANCHORS; external-chain verification will fail closed"
+                );
+                TrustAnchorRegistry::new()
+            }
+        };
+        executor.with_trust_anchors(Arc::new(anchors))
+    }
+
+    /// Replace the anchors used by every external-chain adapter.
+    ///
+    /// Without a matching anchor the adapters report the claim as unanchored
+    /// rather than verified.
+    pub fn with_trust_anchors(mut self, anchors: Arc<TrustAnchorRegistry>) -> Self {
+        self.evm_adapter = self.evm_adapter.with_trust_anchors(anchors.clone());
+        self.cosmos_adapter = self.cosmos_adapter.with_trust_anchors(anchors.clone());
+        self.stacks_adapter = self.stacks_adapter.with_trust_anchors(anchors.clone());
+        self.solana_adapter = self.solana_adapter.with_trust_anchors(anchors.clone());
+        self.sui_adapter = self.sui_adapter.with_trust_anchors(anchors.clone());
+        self.aptos_adapter = self.aptos_adapter.with_trust_anchors(anchors);
+        self
     }
 
     pub fn with_trusted_enclave_measurements(

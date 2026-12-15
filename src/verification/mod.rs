@@ -10,6 +10,7 @@ pub mod frost;
 pub mod op_cat;
 pub mod proof_envelope;
 pub mod stark;
+pub mod trust;
 pub mod x402;
 pub mod zkcp;
 pub mod zkm;
@@ -29,6 +30,9 @@ pub use stark::{
     StarkProofBackend, StarkProofSystem, StarkVerificationPayload, StarkVerificationReceipt,
     StarknetNetwork, StarknetPublicValues, UnavailableStarkBackend, ValidatedStarkProof,
     STARK_ENVELOPE_VERSION,
+};
+pub use trust::{
+    AnchorChain, AnchorSource, TrustAnchor, TrustAnchorRegistry, TrustError, TRUST_ANCHORS_ENV,
 };
 pub use x402::{
     X402Error, X402PaymentPayload, X402PaymentVerifier, X402VerificationResponse, X402_VERIFIER_ID,
