@@ -453,14 +453,14 @@ mod tests {
 
     #[test]
     fn test_verify_telemetry_hmac_accepts_matching_signature() {
-        let secret = "secret123";
+        let secret = uuid::Uuid::new_v4().to_string();
         let signature_hash = "abc123";
         let timestamp = 1_700_000_000;
         let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
         mac.update(format!("{}:{}", signature_hash, timestamp).as_bytes());
         let hmac_hex = hex::encode(mac.finalize().into_bytes());
         assert!(verify_telemetry_hmac(
-            secret,
+            &secret,
             signature_hash,
             timestamp,
             &hmac_hex
@@ -469,24 +469,24 @@ mod tests {
 
     #[test]
     fn test_verify_telemetry_hmac_rejects_tampering() {
-        let secret = "secret123";
+        let secret = uuid::Uuid::new_v4().to_string();
         let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
         mac.update(b"abc123:1700000000");
         let hmac_hex = hex::encode(mac.finalize().into_bytes());
         assert!(!verify_telemetry_hmac(
-            secret,
+            &secret,
             "tampered",
             1_700_000_000,
             &hmac_hex
         ));
         assert!(!verify_telemetry_hmac(
-            secret,
+            &secret,
             "abc123",
             1_700_000_001,
             &hmac_hex
         ));
         assert!(!verify_telemetry_hmac(
-            secret,
+            &secret,
             "abc123",
             1_700_000_000,
             "zz"
