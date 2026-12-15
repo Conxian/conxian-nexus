@@ -421,7 +421,7 @@ mod tests {
             oracle: None,
             tableland: std::sync::Arc::new(crate::storage::tableland::TablelandAdapter::new(
                 crate::storage::Storage::for_tests(),
-                "http://localhost".to_string(),
+                "test".to_string(),
             )),
             kwil: None,
             nostr: None,
