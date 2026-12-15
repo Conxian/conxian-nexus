@@ -642,14 +642,6 @@ mod tests {
         rgb_mode: RGBRolloutMode,
         known_contracts: HashSet<String>,
     ) -> axum::Router {
-        let mut config = Config::default_test();
-        config.experimental_apis_enabled = enabled;
-        // These tests intentionally have no safety-state backend, even when CI
-        // provides a separate Redis service on its default port.
-        config.redis_url = "redis://127.0.0.1:1/".into();
-        let config = Arc::new(config);
-        let storage = Arc::new(Storage::from_config_lazy(&config).unwrap());
-        let nexus_state = Arc::new(NexusState::new());
         let anchors = TrustAnchorRegistry::new()
             .with_anchor(TrustAnchor::new(
                 AnchorChain::Sui,
@@ -665,6 +657,23 @@ mod tests {
                 "0xfedcba0987654321fedcba0987654321fedcba0987654321fedcba0987654321",
             ))
             .unwrap();
+        test_router_with_anchors(anchors, enabled, rgb_mode, known_contracts).await
+    }
+
+    pub(crate) async fn test_router_with_anchors(
+        anchors: TrustAnchorRegistry,
+        enabled: bool,
+        rgb_mode: RGBRolloutMode,
+        known_contracts: HashSet<String>,
+    ) -> axum::Router {
+        let mut config = Config::default_test();
+        config.experimental_apis_enabled = enabled;
+        // These tests intentionally have no safety-state backend, even when CI
+        // provides a separate Redis service on its default port.
+        config.redis_url = "redis://127.0.0.1:1/".into();
+        let config = Arc::new(config);
+        let storage = Arc::new(Storage::from_config_lazy(&config).unwrap());
+        let nexus_state = Arc::new(NexusState::new());
         let executor = Arc::new(
             NexusExecutor::new(storage.clone(), rgb_mode, known_contracts)
                 .with_trust_anchors(Arc::new(anchors)),
@@ -1094,9 +1103,10 @@ async fn verify_sui(
 }
 
 async fn verify_bitvm3(
+    State(state): State<AppState>,
     Json(payload): Json<crate::executor::bitvm3::Bitvm3VerificationPayload>,
 ) -> impl IntoResponse {
-    match crate::executor::bitvm3::Bitvm3Verifier::verify_fraud_proof(&payload) {
+    match state.executor.bitvm3_verifier.verify_fraud_proof(&payload) {
         Ok(res) => (StatusCode::OK, Json(res)).into_response(),
         Err(err) => (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -1230,9 +1240,11 @@ async fn verify_zkm(Json(payload): Json<ZkmVerifyPayload>) -> impl IntoResponse 
 }
 
 async fn verify_op_cat(
+    State(state): State<AppState>,
     Json(payload): Json<crate::verification::OpCatCovenantPayload>,
 ) -> impl IntoResponse {
-    let verifier = crate::verification::OpCatCovenantVerifier::new();
+    let verifier = crate::verification::OpCatCovenantVerifier::new()
+        .with_trust_anchors(state.executor.trust_anchors());
     match verifier.verify_covenant(&payload) {
         Ok(valid) => (
             StatusCode::OK,
@@ -1248,9 +1260,12 @@ async fn verify_op_cat(
 }
 
 async fn verify_proof_envelope(
+    State(state): State<AppState>,
     Json(payload): Json<crate::verification::ProofEnvelopePayload>,
 ) -> impl IntoResponse {
-    match crate::verification::ProofEnvelopeVerifier::verify_envelope(&payload) {
+    let verifier = crate::verification::ProofEnvelopeVerifier::new()
+        .with_trust_anchors(state.executor.trust_anchors());
+    match verifier.verify_envelope(&payload) {
         Ok(res) => (StatusCode::OK, Json(res)).into_response(),
         Err(err) => (
             StatusCode::BAD_REQUEST,
@@ -1265,8 +1280,9 @@ async fn verify_proof_envelope(
 
 #[cfg(test)]
 mod verify_endpoint_tests {
-    use super::tests::test_router_with_state;
+    use super::tests::{test_router_with_anchors, test_router_with_state};
     use crate::executor::rgb::RGBRolloutMode;
+    use crate::verification::trust::{AnchorChain, TrustAnchor, TrustAnchorRegistry};
     use axum::http::{Request, StatusCode};
     use sha2::Digest;
     use std::collections::HashSet;
@@ -1298,20 +1314,32 @@ mod verify_endpoint_tests {
 
     #[tokio::test]
     async fn test_verify_op_cat_endpoint_success() {
-        let app = test_router_with_state(true, RGBRolloutMode::Disabled, HashSet::new()).await;
         let elem1 = "01020304";
         let elem2 = "05060708";
+        let target = "5120";
         let mut hasher = sha2::Sha256::new();
         hasher.update(hex::decode(elem1).unwrap());
         hasher.update(hex::decode(elem2).unwrap());
+        hasher.update(hex::decode(target).unwrap());
         let expected_hash = hex::encode(hasher.finalize());
+
+        let anchors = TrustAnchorRegistry::new()
+            .with_anchor(TrustAnchor::new(
+                AnchorChain::Covenant,
+                1,
+                target,
+                &expected_hash,
+            ))
+            .unwrap();
+        let app =
+            test_router_with_anchors(anchors, true, RGBRolloutMode::Disabled, HashSet::new()).await;
 
         let payload = crate::verification::OpCatCovenantPayload {
             domain_id: crate::verification::OP_CAT_COVENANT_ID.to_string(),
             stack: vec![elem1.to_string(), elem2.to_string()],
             expected_state_hash: expected_hash,
             recursion_depth: 1,
-            target_script_pubkey: None,
+            target_script_pubkey: Some(target.to_string()),
         };
 
         let req = Request::builder()
@@ -1422,7 +1450,6 @@ mod verify_endpoint_tests {
     #[tokio::test]
     async fn test_verify_bitvm3_endpoint_success() {
         use tower::ServiceExt;
-        let app = test_router_with_state(true, RGBRolloutMode::Disabled, HashSet::new()).await;
 
         let gate_id: u32 = 1;
         let nonce = hex::encode([1u8; 32]);
@@ -1469,6 +1496,22 @@ mod verify_endpoint_tests {
             },
         };
 
+        let commitment = crate::executor::bitvm3::circuit_commitment(
+            &payload.circuit_id,
+            &payload.gate_commitments,
+        )
+        .unwrap();
+        let anchors = TrustAnchorRegistry::new()
+            .with_anchor(TrustAnchor::new(
+                AnchorChain::BitVm3,
+                1,
+                &payload.circuit_id,
+                &commitment,
+            ))
+            .unwrap();
+        let app =
+            test_router_with_anchors(anchors, true, RGBRolloutMode::Disabled, HashSet::new()).await;
+
         let req = Request::builder()
             .method("POST")
             .uri("/v1/verify/bitvm3")
@@ -1484,8 +1527,6 @@ mod verify_endpoint_tests {
 
     #[tokio::test]
     async fn test_verify_proof_envelope_endpoint_success() {
-        let app = test_router_with_state(true, RGBRolloutMode::Disabled, HashSet::new()).await;
-
         let vk_bytes = b"sample_verifying_key_bytes";
         let vk_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, vk_bytes);
         let expected_vk_hash = hex::encode(sha2::Sha256::digest(vk_bytes));
@@ -1516,6 +1557,17 @@ mod verify_endpoint_tests {
             ),
             verifier_owner: "conxian:nexus:gateway_bridge".into(),
         };
+
+        let anchors = TrustAnchorRegistry::new()
+            .with_anchor(TrustAnchor::new(
+                AnchorChain::Groth16,
+                1,
+                &payload.verifier_owner,
+                &payload.expected_vk_hash,
+            ))
+            .unwrap();
+        let app =
+            test_router_with_anchors(anchors, true, RGBRolloutMode::Disabled, HashSet::new()).await;
 
         let req = Request::builder()
             .method("POST")

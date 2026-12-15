@@ -104,6 +104,7 @@ pub struct NexusExecutor {
     pub sui_adapter: sui::SuiAdapter,
     pub aptos_adapter: aptos::AptosAdapter,
     pub bitvm3_verifier: bitvm3::Bitvm3Verifier,
+    trust_anchors: Arc<TrustAnchorRegistry>,
     /// When true, execution requests without attestation certificates are rejected.
     /// Defaults to [`default_require_attestation`]: required in release builds,
     /// soft only in debug builds. Production must not rely on the soft default.
@@ -133,7 +134,7 @@ impl NexusExecutor {
         let solana_adapter = solana::SolanaAdapter::new(storage.clone());
         let sui_adapter = sui::SuiAdapter::new(storage.clone());
         let aptos_adapter = aptos::AptosAdapter::new(storage.clone());
-        let bitvm3_verifier = bitvm3::Bitvm3Verifier;
+        let bitvm3_verifier = bitvm3::Bitvm3Verifier::new();
         let executor = Self {
             storage,
             latest_event_time_cache: Mutex::new(None),
@@ -148,6 +149,7 @@ impl NexusExecutor {
             sui_adapter,
             aptos_adapter,
             bitvm3_verifier,
+            trust_anchors: Arc::new(TrustAnchorRegistry::new()),
             require_attestation: default_require_attestation(),
             trusted_enclave_measurements: std::collections::HashSet::new(),
         };
@@ -170,6 +172,8 @@ impl NexusExecutor {
     /// Without a matching anchor the adapters report the claim as unanchored
     /// rather than verified.
     pub fn with_trust_anchors(mut self, anchors: Arc<TrustAnchorRegistry>) -> Self {
+        self.trust_anchors = anchors.clone();
+        self.bitvm3_verifier = self.bitvm3_verifier.with_trust_anchors(anchors.clone());
         self.evm_adapter = self.evm_adapter.with_trust_anchors(anchors.clone());
         self.cosmos_adapter = self.cosmos_adapter.with_trust_anchors(anchors.clone());
         self.stacks_adapter = self.stacks_adapter.with_trust_anchors(anchors.clone());
@@ -177,6 +181,11 @@ impl NexusExecutor {
         self.sui_adapter = self.sui_adapter.with_trust_anchors(anchors.clone());
         self.aptos_adapter = self.aptos_adapter.with_trust_anchors(anchors);
         self
+    }
+
+    /// The anchors this node trusts, for verifiers built per request.
+    pub fn trust_anchors(&self) -> Arc<TrustAnchorRegistry> {
+        self.trust_anchors.clone()
     }
 
     pub fn with_trusted_enclave_measurements(
@@ -197,7 +206,7 @@ impl NexusExecutor {
         &self,
         payload: &bitvm3::Bitvm3VerificationPayload,
     ) -> Result<bitvm3::Bitvm3VerificationResponse, bitvm3::Bitvm3VerificationError> {
-        bitvm3::Bitvm3Verifier::verify_fraud_proof(payload)
+        self.bitvm3_verifier.verify_fraud_proof(payload)
     }
 
     pub fn with_canonical_bitvm_service(
@@ -393,7 +402,6 @@ mod tests {
 
         let config = Arc::new(Config::default_test());
         let storage = Arc::new(Storage::from_config_lazy(&config).unwrap());
-        let executor = NexusExecutor::new(storage, rgb::RGBRolloutMode::Disabled, HashSet::new());
 
         let gate_id: u32 = 7;
         let nonce = hex::encode([10u8; 32]);
@@ -439,6 +447,19 @@ mod tests {
                 expected_output_digest: hex::encode([99u8; 32]),
             },
         };
+
+        let commitment =
+            circuit_commitment(&payload.circuit_id, &payload.gate_commitments).unwrap();
+        let anchors = crate::verification::trust::TrustAnchorRegistry::new()
+            .with_anchor(crate::verification::trust::TrustAnchor::new(
+                crate::verification::trust::AnchorChain::BitVm3,
+                1,
+                &payload.circuit_id,
+                commitment,
+            ))
+            .unwrap();
+        let executor = NexusExecutor::new(storage, rgb::RGBRolloutMode::Disabled, HashSet::new())
+            .with_trust_anchors(Arc::new(anchors));
 
         let res = executor.verify_bitvm3_fraud_proof(&payload).unwrap();
         assert!(res.is_valid_fraud_proof);
