@@ -3,8 +3,10 @@
 //! Provides fast-dispute assertion handling, garbled circuit gate commitment inspection,
 //! and wire label evaluation to reduce on-chain fraud challenge size to ~200 bytes.
 
+use crate::verification::trust::{AnchorChain, TrustAnchorRegistry};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 use thiserror::Error;
 
 /// Supported logic gate types for BitVM3 garbled circuit evaluation.
@@ -79,14 +81,32 @@ pub enum Bitvm3VerificationError {
     GarbledTableHashMismatch(u32),
     #[error("No fraud detected: claimed output matches valid gate computation")]
     NoFraudDetected,
+    #[error("Duplicate gate commitment for gate {0}")]
+    DuplicateGate(u32),
+    #[error("unanchored: {0}")]
+    Unanchored(String),
 }
 
 /// BitVM3 garbled-circuit fraud proof verifier.
-pub struct Bitvm3Verifier;
+#[derive(Debug, Clone, Default)]
+pub struct Bitvm3Verifier {
+    anchors: Arc<TrustAnchorRegistry>,
+}
 
 impl Bitvm3Verifier {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Attach the anchors this verifier may dispute against.
+    pub fn with_trust_anchors(mut self, anchors: Arc<TrustAnchorRegistry>) -> Self {
+        self.anchors = anchors;
+        self
+    }
+
     /// Verifies a BitVM3 garbled-circuit fraud proof dispute payload.
     pub fn verify_fraud_proof(
+        &self,
         payload: &Bitvm3VerificationPayload,
     ) -> Result<Bitvm3VerificationResponse, Bitvm3VerificationError> {
         if payload.circuit_id.trim().is_empty() {
@@ -100,6 +120,16 @@ impl Bitvm3Verifier {
             .map_err(|_| Bitvm3VerificationError::MalformedHex)?;
         if challenge_nonce_bytes.len() != 32 {
             return Err(Bitvm3VerificationError::InvalidChallengeNonce);
+        }
+
+        // The gate table must be the one committed for this circuit. A caller
+        // that supplies both the circuit and the dispute proves nothing.
+        let commitment = circuit_commitment(&payload.circuit_id, &payload.gate_commitments)?;
+        if let Err(error) =
+            self.anchors
+                .require_block(AnchorChain::BitVm3, &payload.circuit_id, &commitment)
+        {
+            return Err(Bitvm3VerificationError::Unanchored(error.to_string()));
         }
 
         let dispute = &payload.dispute;
@@ -186,9 +216,55 @@ impl Bitvm3Verifier {
     }
 }
 
+/// Canonical commitment over a circuit's gate table (NEXUS-BITVM3-CIRCUIT-V1).
+///
+/// Gates are ordered by `gate_id`; each entry commits the gate id, its type,
+/// and every garbled-table hash as length-prefixed bytes.
+pub fn circuit_commitment(
+    circuit_id: &str,
+    gates: &[GateCommitment],
+) -> Result<String, Bitvm3VerificationError> {
+    let mut ordered: Vec<&GateCommitment> = gates.iter().collect();
+    ordered.sort_by_key(|gate| gate.gate_id);
+    for pair in ordered.windows(2) {
+        if pair[0].gate_id == pair[1].gate_id {
+            return Err(Bitvm3VerificationError::DuplicateGate(pair[0].gate_id));
+        }
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"nexus-bitvm3-circuit-v1");
+    hasher.update(circuit_id.as_bytes());
+    for gate in ordered {
+        hasher.update(gate.gate_id.to_be_bytes());
+        hasher.update([match gate.gate_type {
+            Bitvm3GateType::And => 1u8,
+            Bitvm3GateType::Xor => 2u8,
+            Bitvm3GateType::Nand => 3u8,
+        }]);
+        hasher.update((gate.garbled_table_hashes.len() as u64).to_be_bytes());
+        for hash in &gate.garbled_table_hashes {
+            let bytes = hex::decode(hash).map_err(|_| Bitvm3VerificationError::MalformedHex)?;
+            hasher.update((bytes.len() as u64).to_be_bytes());
+            hasher.update(&bytes);
+        }
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::verification::trust::TrustAnchor;
+
+    fn anchored(payload: &Bitvm3VerificationPayload) -> Bitvm3Verifier {
+        let commitment = circuit_commitment(&payload.circuit_id, &payload.gate_commitments)
+            .expect("test payload commits");
+        let anchor = TrustAnchor::new(AnchorChain::BitVm3, 1, &payload.circuit_id, commitment);
+        Bitvm3Verifier::new().with_trust_anchors(Arc::new(
+            TrustAnchorRegistry::new().with_anchor(anchor).unwrap(),
+        ))
+    }
 
     fn sample_nonce_hex() -> String {
         hex::encode([7u8; 32])
@@ -261,7 +337,7 @@ mod tests {
             },
         };
 
-        let res = Bitvm3Verifier::verify_fraud_proof(&payload).unwrap();
+        let res = anchored(&payload).verify_fraud_proof(&payload).unwrap();
         assert!(res.is_valid_fraud_proof);
         assert_eq!(res.disputed_gate_id, 42);
         assert_eq!(res.circuit_id, "bitvm3-circuit-alpha");
@@ -285,8 +361,53 @@ mod tests {
             },
         };
 
-        let err = Bitvm3Verifier::verify_fraud_proof(&payload).unwrap_err();
+        let err = anchored(&payload).verify_fraud_proof(&payload).unwrap_err();
         assert_eq!(err, Bitvm3VerificationError::EmptyCircuitId);
+    }
+
+    #[test]
+    fn test_bitvm3_rejects_unanchored_circuit() {
+        let gate_id = 7;
+        let nonce = sample_nonce_hex();
+        let l0 = sample_digest_hex(1);
+        let l1 = sample_digest_hex(2);
+        let out = sample_digest_hex(3);
+        let entry_hash = compute_entry_hash(gate_id, &nonce, &l0, &l1, &out);
+        let payload = Bitvm3VerificationPayload {
+            circuit_id: "unanchored-circuit".to_string(),
+            challenge_nonce: nonce,
+            gate_commitments: vec![GateCommitment {
+                gate_id,
+                gate_type: Bitvm3GateType::Xor,
+                garbled_table_hashes: vec![entry_hash],
+            }],
+            dispute: DisputeAssertion {
+                disputed_gate_id: gate_id,
+                input_labels: vec![
+                    WireLabel {
+                        wire_id: 1,
+                        label: l0,
+                        value: true,
+                    },
+                    WireLabel {
+                        wire_id: 2,
+                        label: l1,
+                        value: false,
+                    },
+                ],
+                claimed_output_label: WireLabel {
+                    wire_id: 3,
+                    label: out,
+                    value: true,
+                },
+                expected_output_digest: sample_digest_hex(4),
+            },
+        };
+
+        let err = Bitvm3Verifier::new()
+            .verify_fraud_proof(&payload)
+            .unwrap_err();
+        assert!(matches!(err, Bitvm3VerificationError::Unanchored(_)));
     }
 
     #[test]
@@ -322,7 +443,7 @@ mod tests {
             },
         };
 
-        let err = Bitvm3Verifier::verify_fraud_proof(&payload).unwrap_err();
+        let err = anchored(&payload).verify_fraud_proof(&payload).unwrap_err();
         assert_eq!(err, Bitvm3VerificationError::GateNotFound(99));
     }
 }

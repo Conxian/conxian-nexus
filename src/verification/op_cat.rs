@@ -3,8 +3,10 @@
 //! Implements OP_CAT script execution simulation, stack element concatenation,
 //! max size bounds enforcement, and recursive covenant vault policy verification for Bitcoin.
 
+use crate::verification::trust::{AnchorChain, TrustAnchorRegistry};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 use thiserror::Error;
 
 /// Domain separator for OP_CAT covenant verifier.
@@ -44,6 +46,9 @@ pub enum OpCatError {
         expected: String,
         calculated: String,
     },
+
+    #[error("unanchored: {0}")]
+    Unanchored(String),
 }
 
 /// Request payload for evaluating an OP_CAT covenant policy.
@@ -62,12 +67,20 @@ pub struct OpCatCovenantPayload {
 }
 
 /// Verifier engine for OP_CAT script element concatenation and recursive covenant evaluation.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct OpCatCovenantVerifier;
+#[derive(Debug, Default, Clone)]
+pub struct OpCatCovenantVerifier {
+    anchors: Arc<TrustAnchorRegistry>,
+}
 
 impl OpCatCovenantVerifier {
     pub fn new() -> Self {
-        Self
+        Self::default()
+    }
+
+    /// Attach the anchors that name the committed state for each vault script.
+    pub fn with_trust_anchors(mut self, anchors: Arc<TrustAnchorRegistry>) -> Self {
+        self.anchors = anchors;
+        self
     }
 
     /// Simulates the execution of OP_CAT on top two elements of a stack.
@@ -158,6 +171,21 @@ impl OpCatCovenantVerifier {
             });
         }
 
+        // The state hash is only meaningful if it is the commitment this node
+        // anchored for the vault script. A caller-chosen stack hashes to a
+        // caller-chosen value.
+        let target = payload.target_script_pubkey.as_deref().ok_or_else(|| {
+            OpCatError::Unanchored(
+                "target_script_pubkey is required to bind the covenant commitment".to_string(),
+            )
+        })?;
+        if let Err(error) =
+            self.anchors
+                .require_block(AnchorChain::Covenant, target, &calculated_hash)
+        {
+            return Err(OpCatError::Unanchored(error.to_string()));
+        }
+
         Ok(true)
     }
 
@@ -217,12 +245,63 @@ mod tests {
 
     #[test]
     fn test_verify_covenant_success() {
-        let verifier = OpCatCovenantVerifier::new();
-
         let elem1 = vec![0x01, 0x02];
         let elem2 = vec![0x03, 0x04];
         let concatenated = vec![0x01, 0x02, 0x03, 0x04];
+        let target = vec![0x51, 0x20];
 
+        let state_hash =
+            OpCatCovenantVerifier::compute_covenant_state_hash(&[concatenated], Some(&target));
+        let anchor = crate::verification::trust::TrustAnchor::new(
+            AnchorChain::Covenant,
+            1,
+            hex::encode(&target),
+            &state_hash,
+        );
+        let verifier = OpCatCovenantVerifier::new().with_trust_anchors(Arc::new(
+            TrustAnchorRegistry::new().with_anchor(anchor).unwrap(),
+        ));
+
+        let payload = OpCatCovenantPayload {
+            domain_id: OP_CAT_COVENANT_ID.to_string(),
+            stack: vec![hex::encode(&elem1), hex::encode(&elem2)],
+            expected_state_hash: state_hash,
+            recursion_depth: 1,
+            target_script_pubkey: Some(hex::encode(&target)),
+        };
+
+        let result = verifier.verify_covenant(&payload);
+        assert_eq!(result, Ok(true));
+    }
+
+    #[test]
+    fn test_verify_covenant_rejects_unanchored_state() {
+        let elem1 = vec![0x01, 0x02];
+        let elem2 = vec![0x03, 0x04];
+        let concatenated = vec![0x01, 0x02, 0x03, 0x04];
+        let target = vec![0x51, 0x20];
+        let state_hash =
+            OpCatCovenantVerifier::compute_covenant_state_hash(&[concatenated], Some(&target));
+
+        let payload = OpCatCovenantPayload {
+            domain_id: OP_CAT_COVENANT_ID.to_string(),
+            stack: vec![hex::encode(&elem1), hex::encode(&elem2)],
+            expected_state_hash: state_hash,
+            recursion_depth: 1,
+            target_script_pubkey: Some(hex::encode(&target)),
+        };
+
+        let err = OpCatCovenantVerifier::new()
+            .verify_covenant(&payload)
+            .unwrap_err();
+        assert!(matches!(err, OpCatError::Unanchored(_)));
+    }
+
+    #[test]
+    fn test_verify_covenant_requires_target_script() {
+        let elem1 = vec![0x01, 0x02];
+        let elem2 = vec![0x03, 0x04];
+        let concatenated = vec![0x01, 0x02, 0x03, 0x04];
         let state_hash = OpCatCovenantVerifier::compute_covenant_state_hash(&[concatenated], None);
 
         let payload = OpCatCovenantPayload {
@@ -233,8 +312,10 @@ mod tests {
             target_script_pubkey: None,
         };
 
-        let result = verifier.verify_covenant(&payload);
-        assert_eq!(result, Ok(true));
+        let err = OpCatCovenantVerifier::new()
+            .verify_covenant(&payload)
+            .unwrap_err();
+        assert!(matches!(err, OpCatError::Unanchored(_)));
     }
 
     #[test]
