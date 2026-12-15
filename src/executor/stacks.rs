@@ -132,7 +132,7 @@ impl StacksAdapter {
             }
         };
 
-        let mut path = Vec::with_capacity(tx.merkle_path.len());
+        let mut path = Vec::new();
         for (position, node) in tx.merkle_path.iter().enumerate() {
             let bytes = hex::decode(node.trim_start_matches("0x"))
                 .ok()
