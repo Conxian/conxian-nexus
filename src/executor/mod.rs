@@ -104,10 +104,17 @@ pub struct NexusExecutor {
     pub aptos_adapter: aptos::AptosAdapter,
     pub bitvm3_verifier: bitvm3::Bitvm3Verifier,
     /// When true, execution requests without attestation certificates are rejected.
-    /// Defaults to false (soft enforcement) and should be true in production.
+    /// Defaults to [`default_require_attestation`]: required in release builds,
+    /// soft only in debug builds. Production must not rely on the soft default.
     pub require_attestation: bool,
     /// Known-good TEE enclave measurements (SHA-256 hex) for remote attestation validation.
     pub trusted_enclave_measurements: std::collections::HashSet<String>,
+}
+
+/// Fail-closed default for enclave attestation: release builds require a
+/// certificate, debug builds stay soft so tests can submit without one.
+pub fn default_require_attestation() -> bool {
+    !cfg!(debug_assertions)
 }
 
 impl NexusExecutor {
@@ -140,7 +147,7 @@ impl NexusExecutor {
             sui_adapter,
             aptos_adapter,
             bitvm3_verifier,
-            require_attestation: false,
+            require_attestation: default_require_attestation(),
             trusted_enclave_measurements: std::collections::HashSet::new(),
         }
     }
@@ -469,6 +476,21 @@ mod tests {
         );
         exec.require_attestation = require_attestation;
         exec
+    }
+
+    #[tokio::test]
+    async fn test_constructor_uses_fail_closed_attestation_default() {
+        let storage = Arc::new(
+            crate::storage::Storage::from_config_lazy(&crate::config::Config::default_test())
+                .unwrap(),
+        );
+        let executor = NexusExecutor::new(
+            storage,
+            rgb::RGBRolloutMode::Disabled,
+            std::collections::HashSet::new(),
+        );
+        assert_eq!(executor.require_attestation, default_require_attestation());
+        assert_eq!(default_require_attestation(), !cfg!(debug_assertions));
     }
 
     #[tokio::test]
