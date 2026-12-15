@@ -217,12 +217,16 @@ async fn test_x402_v2_settlement_verification_endpoint() {
     let payer = "bc1qpayer_x402_test";
     let payee = "bc1qpayee_x402_test";
     let nonce = "x402_test_nonce_123456789";
-    let timestamp = 1750000000;
-    let expires_at = 1750003600;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let timestamp = now;
+    let expires_at = now + 3600;
 
     let canonical_msg = format!(
-        "x402:v2:{}:{}:{}:{}:{}:{}:{}",
-        scheme, network, amount_sats, payer, payee, nonce, timestamp
+        "x402:v2:{}:{}:{}:{}:{}:{}:{}:{}",
+        scheme, network, amount_sats, payer, payee, nonce, timestamp, expires_at
     );
     let msg_digest: [u8; 32] = Sha256::digest(canonical_msg.as_bytes()).into();
     let aux_rand = [0x08u8; 32];
