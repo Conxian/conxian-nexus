@@ -163,16 +163,33 @@ impl X402PaymentVerifier {
             });
         }
 
-        // Build canonical message digest for signature verification
+        // Reject challenges whose validity window has elapsed relative to the
+        // current wall clock. The caller controls `timestamp`, so comparing
+        // only `expires_at` to it is not enough (CWE-347).
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        if payload.expires_at <= now {
+            return Err(X402Error::ExpiredChallenge {
+                timestamp: now,
+                expires_at: payload.expires_at,
+            });
+        }
+
+        // Build canonical message digest for signature verification. The
+        // expiry is part of the signed message so a caller cannot extend the
+        // validity window after signing.
         let canonical_message = format!(
-            "x402:v2:{}:{}:{}:{}:{}:{}:{}",
+            "x402:v2:{}:{}:{}:{}:{}:{}:{}:{}",
             normalized_scheme,
             payload.network.trim().to_ascii_lowercase(),
             payload.amount_sats,
             payload.payer.trim(),
             payload.payee.trim(),
             payload.nonce.trim(),
-            payload.timestamp
+            payload.timestamp,
+            payload.expires_at
         );
         let msg_digest: [u8; 32] = Sha256::digest(canonical_message.as_bytes()).into();
 
@@ -269,12 +286,16 @@ mod tests {
         let payer = "bc1qpayer123456789";
         let payee = "bc1qpayee987654321";
         let nonce = "nonce_1234567890abcdef";
-        let timestamp = 1750000000;
-        let expires_at = 1750003600;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let timestamp = now;
+        let expires_at = now + 3600;
 
         let canonical_msg = format!(
-            "x402:v2:{}:{}:{}:{}:{}:{}:{}",
-            scheme, network, amount_sats, payer, payee, nonce, timestamp
+            "x402:v2:{}:{}:{}:{}:{}:{}:{}:{}",
+            scheme, network, amount_sats, payer, payee, nonce, timestamp, expires_at
         );
         let msg_digest: [u8; 32] = Sha256::digest(canonical_msg.as_bytes()).into();
         let aux_rand = [0x09u8; 32];

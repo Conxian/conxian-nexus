@@ -592,40 +592,61 @@ pub async fn settlement_trigger_handler(
         "Routing policy metadata validated"
     );
 
-    // 3. Oracle Verification
-    if let Some(oracle) = &state.oracle {
-        match oracle
-            .as_ref()
-            .verify_external_signal(&payload.source, &payload.payload)
-            .await
-        {
-            Ok(true) => tracing::info!("Oracle verified {} signal", payload.source),
-            Ok(false) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(SettlementProposalResponse {
-                        proposal_id: "".to_string(),
-                        status: "Rejected".to_string(),
-                        unlock_height: 0,
-                        message: "Oracle verification failed for external signal.".to_string(),
-                        policy_rejection: None,
-                    }),
-                )
-                    .into_response();
-            }
-            Err(e) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(SettlementProposalResponse {
-                        proposal_id: "".to_string(),
-                        status: "Error".to_string(),
-                        unlock_height: 0,
-                        message: format!("Oracle service error: {}", e),
-                        policy_rejection: None,
-                    }),
-                )
-                    .into_response();
-            }
+    // 3. Oracle Verification — fail closed when no oracle is configured.
+    // Skipping verification when the oracle is absent lets any caller with a
+    // "TEE_"-prefixed string fabricate an external settlement trigger
+    // (CWE-347). Reject instead of silently skipping.
+    let Some(oracle) = state.oracle.as_ref() else {
+        tracing::warn!(
+            source = %payload.source,
+            external_id = %payload.external_id,
+            "Settlement trigger rejected: oracle verification unavailable (no oracle configured)"
+        );
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(SettlementProposalResponse {
+                proposal_id: "".to_string(),
+                status: "Rejected".to_string(),
+                unlock_height: 0,
+                message:
+                    "Settlement verification unavailable: no oracle configured. Trigger rejected."
+                        .to_string(),
+                policy_rejection: None,
+            }),
+        )
+            .into_response();
+    };
+    match oracle
+        .as_ref()
+        .verify_external_signal(&payload.source, &payload.payload)
+        .await
+    {
+        Ok(true) => tracing::info!("Oracle verified {} signal", payload.source),
+        Ok(false) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(SettlementProposalResponse {
+                    proposal_id: "".to_string(),
+                    status: "Rejected".to_string(),
+                    unlock_height: 0,
+                    message: "Oracle verification failed for external signal.".to_string(),
+                    policy_rejection: None,
+                }),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(SettlementProposalResponse {
+                    proposal_id: "".to_string(),
+                    status: "Error".to_string(),
+                    unlock_height: 0,
+                    message: format!("Oracle service error: {}", e),
+                    policy_rejection: None,
+                }),
+            )
+                .into_response();
         }
     }
 
