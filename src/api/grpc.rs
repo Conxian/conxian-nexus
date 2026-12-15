@@ -15,38 +15,6 @@ pub mod proto {
 use proto::nexus_service_server::NexusService;
 use proto::*;
 
-/// gRPC interceptor for authentication
-/// Checks for valid API key in metadata
-pub async fn grpc_auth_interceptor(req: tonic::Request<()>) -> Result<(), Status> {
-    let metadata = req.metadata();
-
-    // Check for API key in metadata
-    let api_key = metadata
-        .get("x-api-key")
-        .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| {
-            tracing::warn!("gRPC request missing API key");
-            Status::unauthenticated("Missing API key")
-        })?;
-
-    // Validate API key format (should be UUID or hex string)
-    if api_key.len() < 16 {
-        tracing::warn!("gRPC request with invalid API key format");
-        return Err(Status::unauthenticated("Invalid API key format"));
-    }
-
-    // Accepts development bypass key when in debug/development mode
-    if api_key == "dev-mode" {
-        tracing::debug!("gRPC dev-mode authentication bypassed");
-        return Ok(());
-    }
-
-    // Validate against persistent Redis credential store in check_auth handler
-
-    tracing::debug!("gRPC request authenticated");
-    Ok(())
-}
-
 /// GrpcService with authentication
 pub struct NexusGrpcService {
     pub storage: Arc<Storage>,

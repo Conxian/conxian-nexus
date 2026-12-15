@@ -354,6 +354,7 @@ async fn generate_developer_key(
     };
 
     let redis_key = format!("apikey:{}", api_key);
+    let tenant_ref = nostr::tenant_ref_for_api_key(&api_key);
     let _: redis::RedisResult<()> = redis::cmd("HSET")
         .arg(&redis_key)
         .arg("org_id")
@@ -368,6 +369,16 @@ async fn generate_developer_key(
         .arg(0)
         .arg("tier")
         .arg("free")
+        .arg("tenant_ref")
+        .arg(&tenant_ref)
+        .query_async(&mut conn)
+        .await;
+
+    // Server-side reverse index lets the Nostr collector resolve the public
+    // tenant reference without ever receiving the API key over a relay.
+    let _: redis::RedisResult<()> = redis::cmd("SET")
+        .arg(format!("apikey_ref:{}", tenant_ref))
+        .arg(&api_key)
         .query_async(&mut conn)
         .await;
 
@@ -413,10 +424,16 @@ async fn track_signature(
         }
     }
 
-    // [CON-473] PoC: Publish to Nostr if enabled
+    // [CON-473] PoC: Publish to Nostr if enabled. The event carries a one-way
+    // tenant reference plus an HMAC, never the raw API key (see #54).
     if let Some(nostr) = &state.nostr {
         let _ = nostr
-            .track_signature_nostr(&payload.api_key, &payload.signature_hash, payload.timestamp)
+            .track_signature_nostr(
+                &payload.api_key,
+                &payload.signature_hash,
+                payload.timestamp,
+                &payload.hmac,
+            )
             .await
             .ok();
     }
