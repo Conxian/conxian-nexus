@@ -57,6 +57,7 @@ Rules:
 | Sui | `checkpoint_sequence_number` | checkpoint digest | `checkpoint_digest` |
 | Aptos | `ledger_version` | state root | `state_root_hash` |
 | Solana | `slot` | `block_hash` | `block_hash` |
+| Bitcoin | block height | empty | `block_hash` (display order) |
 | BitVM3 | gate-table version (informational) | `circuit_id` | NEXUS-BITVM3-CIRCUIT-V1 gate-table commitment |
 | Groth16 | key version (informational) | `verifier_owner` | `sha256(verifying_key bytes)` |
 | Covenant | covenant version (informational) | `target_script_pubkey` (hex) | `sha256(concatenated stack ‖ target script)` |
@@ -78,6 +79,21 @@ The three proof-surface anchors are commitments, not chain checkpoints:
 - **OP_CAT covenants** require `target_script_pubkey`; the computed state hash
   must equal the anchor for that script. A covenant without a target script is
   unanchored.
+- **Canonical BitVM envelopes** bind `block_context.block_hash` to the trusted
+  Bitcoin tip. At the tip height the hash must equal `bestblockhash`; at any
+  other height it must match a `bitcoin` anchor. There is no unanchored path:
+  a node without a Bitcoin RPC tip (`BITCOIN_RPC_URL`) does not enable
+  canonical verification at all.
+
+## Enclave attestation
+
+Attestation is fail-closed. `NexusExecutor` rejects every presented
+certificate until an `AttestationBackend` is configured that validates the
+certificate chain against its root, extracts the measurement from the
+certificate, and binds it to `ExecutionRequest::payload_hash()`. The request
+fields `expected_enclave_measurement` and `trusted_enclave_measurements` are
+never used as evidence: the allowlist is only applied to the measurement the
+backend returns.
 
 ## Failure behaviour
 

@@ -65,6 +65,37 @@ impl std::fmt::Display for EnclaveVerificationError {
 
 impl std::error::Error for EnclaveVerificationError {}
 
+/// Authenticates an enclave certificate and binds it to a request payload.
+///
+/// No implementation ships with Nexus: a TEE-specific backend must validate
+/// the certificate chain against its root, extract the measurement from the
+/// certificate (never from the request), and prove the certificate covers
+/// `payload_hash`. Until one is configured every presented certificate is
+/// rejected.
+pub trait AttestationBackend: Send + Sync {
+    /// Returns the measurement the certificate attests to.
+    fn verify(
+        &self,
+        certificate_der: &[u8],
+        payload_hash: &[u8; 32],
+    ) -> Result<String, EnclaveVerificationError>;
+}
+
+#[derive(Debug, Default)]
+pub struct UnavailableAttestationBackend;
+
+impl AttestationBackend for UnavailableAttestationBackend {
+    fn verify(
+        &self,
+        _certificate_der: &[u8],
+        _payload_hash: &[u8; 32],
+    ) -> Result<String, EnclaveVerificationError> {
+        Err(EnclaveVerificationError::ChainVerificationFailed(
+            "attestation chain verification backend not configured: certificate chain and payload binding are not verified".to_string(),
+        ))
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ExecutionRequest {
     pub tx_id: String,
@@ -77,9 +108,28 @@ pub struct ExecutionRequest {
     /// When present, the executor verifies it before processing the request.
     #[serde(default)]
     pub attestation_certificate: Option<Vec<u8>>,
-    /// Optional expected enclave measurement hash (SHA-256 hex) for remote attestation validation.
+    /// Measurement the caller believes the enclave has. Advisory only: the
+    /// verified measurement comes from the attestation backend, never from
+    /// this field.
     #[serde(default)]
     pub expected_enclave_measurement: Option<String>,
+}
+
+impl ExecutionRequest {
+    /// Digest an enclave attestation must cover to be bound to this request.
+    pub fn payload_hash(&self) -> [u8; 32] {
+        let mut hasher = Sha256::new();
+        hasher.update(b"NEXUS-EXECUTION-REQUEST-V1");
+        hasher.update(self.tx_id.as_bytes());
+        hasher.update([0u8]);
+        hasher.update(self.sender.as_bytes());
+        hasher.update([0u8]);
+        hasher.update(self.payload.as_bytes());
+        hasher.update([0u8]);
+        hasher.update(self.priority.to_be_bytes());
+        hasher.update(self.timestamp.to_rfc3339().as_bytes());
+        hasher.finalize().into()
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -109,8 +159,10 @@ pub struct NexusExecutor {
     /// Defaults to [`default_require_attestation`]: required in release builds,
     /// soft only in debug builds. Production must not rely on the soft default.
     pub require_attestation: bool,
-    /// Known-good TEE enclave measurements (SHA-256 hex) for remote attestation validation.
+    /// Known-good TEE enclave measurements (SHA-256 hex). Applied to the
+    /// measurement the attestation backend verified, never to request input.
     pub trusted_enclave_measurements: std::collections::HashSet<String>,
+    attestation_backend: Arc<dyn AttestationBackend>,
 }
 
 /// Fail-closed default for enclave attestation: release builds require a
@@ -152,6 +204,7 @@ impl NexusExecutor {
             trust_anchors: Arc::new(TrustAnchorRegistry::new()),
             require_attestation: default_require_attestation(),
             trusted_enclave_measurements: std::collections::HashSet::new(),
+            attestation_backend: Arc::new(UnavailableAttestationBackend),
         };
 
         let anchors = match TrustAnchorRegistry::from_env() {
@@ -193,6 +246,12 @@ impl NexusExecutor {
         measurements: std::collections::HashSet<String>,
     ) -> Self {
         self.trusted_enclave_measurements = measurements;
+        self
+    }
+
+    /// Install the backend that authenticates enclave certificates.
+    pub fn with_attestation_backend(mut self, backend: Arc<dyn AttestationBackend>) -> Self {
+        self.attestation_backend = backend;
         self
     }
 
@@ -283,13 +342,11 @@ impl NexusExecutor {
                 if raw_der.is_empty() {
                     return Err(EnclaveVerificationError::InvalidCertificate);
                 }
-                // Structural parse only: reject malformed DER early. This does
-                // NOT establish that the certificate was issued by a trusted
-                // TEE root or that it matches the expected enclave measurement.
+                // Structural parse only: reject malformed DER early. Trust in
+                // the certificate comes from the attestation backend below.
                 let _parsed_cert = X509Certificate::from_der(raw_der)
                     .map_err(|_| EnclaveVerificationError::InvalidCertificate)?;
 
-                // Validate certificate validity window (not_before / not_after)
                 let validity = _parsed_cert.tbs_certificate().validity();
                 let now_secs = Utc::now().timestamp().max(0) as u64;
                 let not_before_secs = validity.not_before.to_unix_duration().as_secs();
@@ -299,33 +356,21 @@ impl NexusExecutor {
                     return Err(EnclaveVerificationError::CertificateExpired);
                 }
 
-                // If trusted enclave measurements are configured, perform measurement verification
-                if !self.trusted_enclave_measurements.is_empty() {
-                    let req_measurement = request
-                        .expected_enclave_measurement
-                        .as_deref()
-                        .map(|m| m.to_lowercase());
+                // The measurement must come from the authenticated certificate,
+                // not from the request.
+                let measurement = self
+                    .attestation_backend
+                    .verify(raw_der, &request.payload_hash())?;
 
-                    match req_measurement {
-                        Some(m) if self.trusted_enclave_measurements.contains(&m) => Ok(()),
-                        _ => Err(EnclaveVerificationError::MeasurementMismatch),
-                    }
-                } else {
-                    // Fail closed if expected measurement is provided but structural format is invalid
-                    if let Some(expected_measurement) = &request.expected_enclave_measurement {
-                        if expected_measurement.len() != 64
-                            || hex::decode(expected_measurement).is_err()
-                        {
-                            return Err(EnclaveVerificationError::MeasurementMismatch);
-                        }
-                    }
-
-                    // Fail closed: no trusted measurement backend set
-                    Err(EnclaveVerificationError::ChainVerificationFailed(
-                        "attestation verification backend not configured: no trusted root or enclave measurement check performed"
-                            .to_string(),
-                    ))
+                if !self.trusted_enclave_measurements.is_empty()
+                    && !self
+                        .trusted_enclave_measurements
+                        .contains(&measurement.to_lowercase())
+                {
+                    return Err(EnclaveVerificationError::MeasurementMismatch);
                 }
+
+                Ok(())
             }
             None => {
                 if self.require_attestation {
@@ -646,48 +691,69 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn test_verify_attestation_trusted_measurement_success() {
-        let mut executor = make_test_executor(true);
-        let measurement = "a1b2c3d4e5f607182930a1b2c3d4e5f607182930a1b2c3d4e5f607182930a1b2";
-        executor.add_trusted_enclave_measurement(measurement);
+    struct FixedMeasurement(String);
 
-        let req = ExecutionRequest {
+    impl AttestationBackend for FixedMeasurement {
+        fn verify(
+            &self,
+            _certificate_der: &[u8],
+            _payload_hash: &[u8; 32],
+        ) -> Result<String, EnclaveVerificationError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    fn attested_request(claimed: &str) -> ExecutionRequest {
+        ExecutionRequest {
             tx_id: "tx_trusted_cert".to_string(),
             payload: "data".to_string(),
             timestamp: Utc::now(),
             sender: "sender".to_string(),
             priority: 0,
             attestation_certificate: Some(VALID_SELF_SIGNED_CERT_DER.to_vec()),
-            expected_enclave_measurement: Some(measurement.to_string()),
-        };
-
-        assert!(executor.verify_attestation(&req).is_ok());
+            expected_enclave_measurement: Some(claimed.to_string()),
+        }
     }
 
     #[tokio::test]
-    async fn test_verify_attestation_trusted_measurement_mismatch() {
+    async fn test_verify_attestation_allowlist_cannot_be_satisfied_by_request() {
+        let measurement = "a1b2c3d4e5f607182930a1b2c3d4e5f607182930a1b2c3d4e5f607182930a1b2";
+        let mut executor = make_test_executor(true);
+        executor.add_trusted_enclave_measurement(measurement);
+
+        assert!(matches!(
+            executor.verify_attestation(&attested_request(measurement)),
+            Err(EnclaveVerificationError::ChainVerificationFailed(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_verify_attestation_backend_measurement_must_be_allowlisted() {
         let mut executor = make_test_executor(true);
         executor.add_trusted_enclave_measurement(
             "a1b2c3d4e5f607182930a1b2c3d4e5f607182930a1b2c3d4e5f607182930a1b2",
         );
-
-        let req = ExecutionRequest {
-            tx_id: "tx_untrusted_measurement".to_string(),
-            payload: "data".to_string(),
-            timestamp: Utc::now(),
-            sender: "sender".to_string(),
-            priority: 0,
-            attestation_certificate: Some(VALID_SELF_SIGNED_CERT_DER.to_vec()),
-            expected_enclave_measurement: Some(
-                "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0".to_string(),
-            ),
-        };
+        let executor = executor.with_attestation_backend(Arc::new(FixedMeasurement(
+            "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0".to_string(),
+        )));
 
         assert_eq!(
-            executor.verify_attestation(&req),
+            executor.verify_attestation(&attested_request("anything")),
             Err(EnclaveVerificationError::MeasurementMismatch)
         );
+    }
+
+    #[tokio::test]
+    async fn test_verify_attestation_backend_accepts_allowlisted_measurement() {
+        let measurement = "a1b2c3d4e5f607182930a1b2c3d4e5f607182930a1b2c3d4e5f607182930a1b2";
+        let mut executor = make_test_executor(true);
+        executor.add_trusted_enclave_measurement(measurement);
+        let executor =
+            executor.with_attestation_backend(Arc::new(FixedMeasurement(measurement.to_string())));
+
+        assert!(executor
+            .verify_attestation(&attested_request("ignored"))
+            .is_ok());
     }
 
     #[test]

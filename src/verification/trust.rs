@@ -30,6 +30,8 @@ pub enum AnchorChain {
     Aptos,
     Cosmos,
     Solana,
+    /// Bitcoin block hashes the node has itself validated.
+    Bitcoin,
     #[serde(rename = "bitvm3")]
     BitVm3,
     #[serde(rename = "groth16")]
@@ -46,6 +48,7 @@ impl AnchorChain {
             Self::Aptos => "aptos",
             Self::Cosmos => "cosmos",
             Self::Solana => "solana",
+            Self::Bitcoin => "bitcoin",
             Self::BitVm3 => "bitvm3",
             Self::Groth16 => "groth16",
             Self::Covenant => "covenant",
