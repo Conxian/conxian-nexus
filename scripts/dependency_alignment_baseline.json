@@ -254,7 +254,7 @@
         "0.8.8",
         "0.9.5"
       ],
-      "default": "0.10.4",
+      "default": "0.10.5",
       "reason": "transitive duplicate; parent crates pin different majors",
       "removal": "remove when parent crates converge on the default"
     },
