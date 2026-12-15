@@ -695,6 +695,10 @@ async fn verify_payment(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_secret() -> String {
+        hex::encode(rand::random::<[u8; 16]>())
+    }
     use std::collections::HashMap;
 
     #[test]
@@ -733,7 +737,7 @@ mod tests {
         };
 
         let mut data = HashMap::new();
-        data.insert("secret".to_string(), "secret123".to_string());
+        data.insert("secret".to_string(), test_secret());
 
         let result = validate_telemetry_auth(&data, &payload);
         assert_eq!(result, Err(TelemetryAuthError::InvalidHmac));
@@ -743,16 +747,16 @@ mod tests {
     fn test_validate_telemetry_auth_accepts_valid_hmac() {
         let signature_hash = "abc123";
         let timestamp = Utc::now().timestamp();
-        let secret = "secret123";
+        let secret = test_secret();
         let payload = TelemetryRequest {
             api_key: "cxl_known".to_string(),
             signature_hash: signature_hash.to_string(),
             timestamp,
-            hmac: compute_expected_hmac(secret, signature_hash, timestamp),
+            hmac: compute_expected_hmac(&secret, signature_hash, timestamp),
         };
 
         let mut data = HashMap::new();
-        data.insert("secret".to_string(), secret.to_string());
+        data.insert("secret".to_string(), secret);
 
         let result = validate_telemetry_auth(&data, &payload);
         assert_eq!(result, Ok(()));
@@ -762,15 +766,15 @@ mod tests {
     fn test_validate_telemetry_auth_rejects_stale_timestamp() {
         let signature_hash = "abc123";
         let timestamp = Utc::now().timestamp() - (TELEMETRY_MAX_SKEW_SECONDS + 60);
-        let secret = "secret123";
+        let secret = test_secret();
         let payload = TelemetryRequest {
             api_key: "cxl_known".to_string(),
             signature_hash: signature_hash.to_string(),
             timestamp,
-            hmac: compute_expected_hmac(secret, signature_hash, timestamp),
+            hmac: compute_expected_hmac(&secret, signature_hash, timestamp),
         };
         let mut data = HashMap::new();
-        data.insert("secret".to_string(), secret.to_string());
+        data.insert("secret".to_string(), secret);
         let result = validate_telemetry_auth(&data, &payload);
         assert_eq!(result, Err(TelemetryAuthError::StaleTimestamp));
     }
