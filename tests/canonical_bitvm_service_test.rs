@@ -231,7 +231,9 @@ fn registry_config(fixture: &Fixture) -> BitvmGroth16TrustedRegistryConfig {
 }
 
 fn test_app(canonical_service: Option<Arc<CanonicalBitvmService>>) -> axum::Router {
-    let config = Arc::new(Config::default_test());
+    let mut config = Config::default_test();
+    config.admin_api_token = Some("canonical-bitvm-test-token".to_string());
+    let config = Arc::new(config);
     let storage = Arc::new(Storage::from_config_lazy(&config).unwrap());
     let mut executor =
         NexusExecutor::new(storage.clone(), RGBRolloutMode::Disabled, HashSet::new());
@@ -367,6 +369,7 @@ async fn canonical_http_success_unavailable_and_body_limit_are_typed() {
             .method("POST")
             .uri("/v1/bitvm2/verify-state-transition")
             .header("content-type", "application/json")
+            .header("authorization", "Bearer canonical-bitvm-test-token")
             .body(Body::from(payload.to_string()))
             .unwrap(),
     )
@@ -385,6 +388,7 @@ async fn canonical_http_success_unavailable_and_body_limit_are_typed() {
                 .method("POST")
                 .uri("/v1/bitvm2/verify-state-transition")
                 .header("content-type", "application/json")
+                .header("authorization", "Bearer canonical-bitvm-test-token")
                 .body(Body::from(payload.to_string()))
                 .unwrap(),
         )
@@ -398,6 +402,7 @@ async fn canonical_http_success_unavailable_and_body_limit_are_typed() {
                 .method("POST")
                 .uri("/v1/bitvm2/verify-state-transition")
                 .header("content-type", "application/json")
+            .header("authorization", "Bearer canonical-bitvm-test-token")
                 .body(Body::from(format!(
                     "{{\"previous_state_root\":\"{}\",\"next_state_root\":\"{}\",\"envelope\":{{\"padding\":\"{}\"}}}}",
                     "00".repeat(32),
