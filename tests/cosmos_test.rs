@@ -11,21 +11,22 @@ use conxian_nexus::executor::NexusExecutor;
 use conxian_nexus::state::NexusState;
 use conxian_nexus::storage::tableland::TablelandAdapter;
 use conxian_nexus::storage::Storage;
+use conxian_nexus::verification::trust::{AnchorChain, TrustAnchor, TrustAnchorRegistry};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::sync::Arc;
 use tower::ServiceExt;
 
-async fn setup_test_app() -> (axum::Router, Arc<Storage>) {
+async fn setup_test_app(anchors: TrustAnchorRegistry) -> (axum::Router, Arc<Storage>) {
     let config = Config::default_test();
     let storage = Arc::new(Storage::from_config_lazy(&config).unwrap());
     let nexus_state = Arc::new(NexusState::new());
-    let executor = Arc::new(NexusExecutor::new(
-        storage.clone(),
-        RGBRolloutMode::Disabled,
-        HashSet::new(),
-    ));
+    let executor = Arc::new(
+        NexusExecutor::new(storage.clone(), RGBRolloutMode::Disabled, HashSet::new())
+            .with_trust_anchors(Arc::new(anchors)),
+    );
     let tableland = Arc::new(TablelandAdapter::new(
         storage.clone(),
         config.tableland_base_url.clone(),
@@ -48,14 +49,21 @@ async fn setup_test_app() -> (axum::Router, Arc<Storage>) {
 
 #[tokio::test]
 async fn test_cosmos_ibc_verification_success() {
-    let (app, _) = setup_test_app().await;
-
     let header_bytes = b"tendermint_header_payload_bytes_v123456";
     let encoded_header = BASE64.encode(header_bytes);
+    let anchor = TrustAnchor::new(
+        AnchorChain::Cosmos,
+        101,
+        "07-tendermint-0",
+        hex::encode(Sha256::digest(header_bytes)),
+    );
+    let anchors = TrustAnchorRegistry::new().with_anchor(anchor).unwrap();
+    let (app, _) = setup_test_app(anchors).await;
 
     let payload = json!({
         "client_id": "07-tendermint-0",
         "header": encoded_header,
+        "latest_height": 101,
         "trusted_height": 100
     });
 
@@ -79,12 +87,12 @@ async fn test_cosmos_ibc_verification_success() {
     assert!(res["trust_level"]
         .as_str()
         .unwrap()
-        .contains("Cryptographic Header"));
+        .contains("anchored Tendermint header"));
 }
 
 #[tokio::test]
 async fn test_cosmos_ibc_verification_corrupt_header() {
-    let (app, _) = setup_test_app().await;
+    let (app, _) = setup_test_app(TrustAnchorRegistry::new()).await;
 
     let payload = json!({
         "client_id": "07-tendermint-0",
@@ -112,7 +120,7 @@ async fn test_cosmos_ibc_verification_corrupt_header() {
 
 #[tokio::test]
 async fn test_cosmos_ibc_verification_invalid_client() {
-    let (app, _) = setup_test_app().await;
+    let (app, _) = setup_test_app(TrustAnchorRegistry::new()).await;
 
     let payload = json!({
         "client_id": "invalid",

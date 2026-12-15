@@ -1,0 +1,89 @@
+# Trust Anchors
+
+Nexus observes other chains; it does not execute on them. Every claim it
+accepts about another chain must be checked against a value this node already
+trusts. A root, height, or block hash inside a request is data to be proven,
+never the proof itself.
+
+## Model
+
+```text
+TrustAnchor { chain, height, block_id, state_root, source }
+```
+
+- `state_root` is the anchored value: an EVM receipts root, a Stacks
+  transaction-merkle root, an Aptos state root, a Solana block hash, a Sui
+  checkpoint digest, or a Cosmos header hash.
+- `block_id` binds the anchor to the block, checkpoint, or client it belongs to.
+- `source` records where the anchor came from: `operator_config` or
+  `local_chain_state`.
+
+Identifiers are normalised for comparison: a `0x` prefix is stripped and
+hexadecimal values are lowercased. Base58 values (Solana) are compared
+verbatim.
+
+## Configuration
+
+Anchors are read once at startup from `NEXUS_TRUST_ANCHORS`:
+
+```json
+[
+  {
+    "chain": "evm",
+    "height": 19000000,
+    "block_id": "0xabc…",
+    "state_root": "0xdef…"
+  }
+]
+```
+
+Rules:
+
+- Unknown chain names, duplicate `(chain, block_id)` pairs, and empty state
+  roots are configuration errors.
+- An invalid configuration is logged and leaves the registry empty. Every
+  adapter then reports `unanchored` instead of verified — the service fails
+  closed, it does not fall back to request data.
+- Anchors are immutable for the process lifetime. Rotate them by restarting
+  with a new value.
+
+## Per-chain semantics
+
+| Chain | Height | Block id | State root |
+|---|---|---|---|
+| EVM | anchor height (reported, not proven) | `block_hash` | `receipt_root` |
+| Stacks | `block_height` | `block_id` | tx-merkle root over txids (NEXUS-MERKLE-V1) |
+| Cosmos | `latest_height` | client id | `sha256(decoded header)` |
+| Sui | `checkpoint_sequence_number` | checkpoint digest | `checkpoint_digest` |
+| Aptos | `ledger_version` | state root | `state_root_hash` |
+| Solana | `slot` | `block_hash` | `block_hash` |
+
+NEXUS-MERKLE-V1 is SHA-256 over 32-byte leaves with index-directed pairing:
+for leaf position `i`, each level hashes `left || right` where `left` is the
+sibling when the current index is odd. The anchor's `state_root` is the root
+the operator computed from the canonical block's ordered txids.
+
+## Failure behaviour
+
+Adapters never return an error for a missing or mismatched anchor. They return
+`valid: false` / `verified: false` with a message beginning `unanchored:` so a
+caller can distinguish "the chain disagrees" from "this node cannot prove it".
+The HTTP routes map that to a 400 response.
+
+## Operational guidance
+
+- Refresh anchors from your own validated chain ingestion, not from a request
+  or an unauthenticated RPC. The registry accepts `source: local_chain_state`
+  for anchors derived that way.
+- A stale anchor is safe but restrictive: proofs for newer blocks are reported
+  unanchored until the anchor is updated.
+- Do not treat a successful anchor match as a light-client proof. It proves the
+  claim matches the checkpoint this node trusts; trust in the checkpoint itself
+  comes from the operator's chain ingestion.
+
+## Roadmap
+
+- Phase 2: BitVM3 circuit commitments, proof-envelope verifying keys, OP_CAT
+  covenant commitments.
+- Phase 3: canonical BitVM block-hash binding and enclave attestation chains.
+- Phase 4: admin/DLC replay and authentication, workflow permissions.
