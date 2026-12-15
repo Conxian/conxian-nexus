@@ -1,4 +1,5 @@
 use crate::storage::Storage;
+use crate::verification::trust::{AnchorChain, TrustAnchorRegistry};
 use serde::{Deserialize, Serialize};
 use sha3::{Digest, Keccak256};
 use std::sync::Arc;
@@ -23,11 +24,22 @@ pub struct EVMVerificationResult {
 /// Protocol Adapter for Ethereum / EVM family.
 pub struct EVMAdapter {
     storage: Arc<Storage>,
+    anchors: Arc<TrustAnchorRegistry>,
 }
 
 impl EVMAdapter {
     pub fn new(storage: Arc<Storage>) -> Self {
-        Self { storage }
+        Self {
+            storage,
+            anchors: Arc::new(TrustAnchorRegistry::new()),
+        }
+    }
+
+    /// Attach the anchors this adapter may verify against. Without a matching
+    /// anchor every proof is reported unanchored.
+    pub fn with_trust_anchors(mut self, anchors: Arc<TrustAnchorRegistry>) -> Self {
+        self.anchors = anchors;
+        self
     }
 
     /// Verifies an EVM receipt proof against a known or fetched receipt root.
@@ -65,6 +77,23 @@ impl EVMAdapter {
                 verified_at_height: 0,
             });
         }
+
+        // The receipts root is only trustworthy if it is the root this node
+        // already anchored for the block. A caller-supplied root proves nothing.
+        let anchor = match self.anchors.require_block(
+            AnchorChain::Evm,
+            &proof.block_hash,
+            &proof.receipt_root,
+        ) {
+            Ok(anchor) => anchor.clone(),
+            Err(error) => {
+                return Ok(EVMVerificationResult {
+                    valid: false,
+                    status: format!("unanchored: {error}"),
+                    verified_at_height: 0,
+                })
+            }
+        };
 
         // Decode hex proof nodes. Grow with the data instead of pre-allocating
         // from the caller-supplied count (avoids an untrusted-size allocation).
@@ -129,9 +158,9 @@ impl EVMAdapter {
             }
         }
 
-        let verified_at_height = 1000000;
+        let verified_at_height = anchor.height;
         let status = format!(
-            "Receipt proof cryptographically verified via MPT node root matching (NIP-005 Phase 2, depth: {})",
+            "Receipt proof verified against anchored receipts root (height: {verified_at_height}, depth: {})",
             decoded_nodes.len()
         );
 

@@ -630,6 +630,7 @@ mod tests {
     use super::*;
     use crate::executor::rgb::RGBRolloutMode;
     use crate::storage::tableland::TablelandAdapter;
+    use crate::verification::trust::{AnchorChain, TrustAnchor, TrustAnchorRegistry};
     use axum::body::Body;
     use axum::http::Request;
     use http_body_util::BodyExt;
@@ -649,11 +650,25 @@ mod tests {
         let config = Arc::new(config);
         let storage = Arc::new(Storage::from_config_lazy(&config).unwrap());
         let nexus_state = Arc::new(NexusState::new());
-        let executor = Arc::new(NexusExecutor::new(
-            storage.clone(),
-            rgb_mode,
-            known_contracts,
-        ));
+        let anchors = TrustAnchorRegistry::new()
+            .with_anchor(TrustAnchor::new(
+                AnchorChain::Sui,
+                45_001_920,
+                "",
+                "0xabcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+            ))
+            .unwrap()
+            .with_anchor(TrustAnchor::new(
+                AnchorChain::Aptos,
+                120_491_000,
+                "",
+                "0xfedcba0987654321fedcba0987654321fedcba0987654321fedcba0987654321",
+            ))
+            .unwrap();
+        let executor = Arc::new(
+            NexusExecutor::new(storage.clone(), rgb_mode, known_contracts)
+                .with_trust_anchors(Arc::new(anchors)),
+        );
         let tableland = Arc::new(TablelandAdapter::new(
             storage.clone(),
             config.tableland_base_url.clone(),
@@ -1352,6 +1367,9 @@ mod verify_endpoint_tests {
         let payload = crate::executor::sui::SuiVerificationPayload {
             transaction_digest: "G3qZp...".to_string(),
             checkpoint_sequence_number: 45001920,
+            checkpoint_digest: Some(
+                "0xabcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789".to_string(),
+            ),
             sender: "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
                 .to_string(),
             mutated_object_ids: vec!["0xabc123...".to_string()],
