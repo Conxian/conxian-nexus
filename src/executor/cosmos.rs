@@ -1,4 +1,5 @@
 use crate::storage::Storage;
+use crate::verification::trust::{AnchorChain, TrustAnchorRegistry};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,9 @@ use std::sync::Arc;
 pub struct IBCClientUpdate {
     pub client_id: String,
     pub header: String, // Base64 encoded Tendermint header
+    /// Height the header claims to be at.
+    #[serde(default)]
+    pub latest_height: u64,
     pub trusted_height: u64,
 }
 
@@ -25,11 +29,21 @@ pub struct IBCVerificationResult {
 /// Protocol Adapter for Cosmos / IBC family.
 pub struct CosmosAdapter {
     storage: Arc<Storage>,
+    anchors: Arc<TrustAnchorRegistry>,
 }
 
 impl CosmosAdapter {
     pub fn new(storage: Arc<Storage>) -> Self {
-        Self { storage }
+        Self {
+            storage,
+            anchors: Arc::new(TrustAnchorRegistry::new()),
+        }
+    }
+
+    /// Attach the anchors this adapter may verify against.
+    pub fn with_trust_anchors(mut self, anchors: Arc<TrustAnchorRegistry>) -> Self {
+        self.anchors = anchors;
+        self
     }
 
     /// Verifies an IBC light client update.
@@ -70,10 +84,38 @@ impl CosmosAdapter {
         let header_digest = Sha256::digest(&decoded_header);
         let header_hash_hex = hex::encode(header_digest);
 
-        let latest_height = update.trusted_height + 1;
+        let latest_height = update.latest_height;
+        if latest_height <= update.trusted_height {
+            return Ok(IBCVerificationResult {
+                valid: false,
+                client_id: update.client_id.clone(),
+                latest_height,
+                trust_level: "None (Header height does not advance the trusted height)".to_string(),
+            });
+        }
+
+        // The header hash and its height must match the anchored checkpoint;
+        // a caller-declared height proves nothing on its own.
+        let anchor =
+            match self
+                .anchors
+                .require_root(AnchorChain::Cosmos, latest_height, &header_hash_hex)
+            {
+                Ok(anchor) => anchor.clone(),
+                Err(error) => {
+                    return Ok(IBCVerificationResult {
+                        valid: false,
+                        client_id: update.client_id.clone(),
+                        latest_height,
+                        trust_level: format!("unanchored: {error}"),
+                    })
+                }
+            };
+
         let trust_level = format!(
-            "T1 (NIP-005 Phase 2 Cryptographic Header: {})",
-            &header_hash_hex[..8]
+            "T1 (anchored Tendermint header {} at height {})",
+            &header_hash_hex[..8],
+            anchor.height
         );
 
         let _ = sqlx::query(

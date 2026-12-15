@@ -5,6 +5,7 @@
 //! and BLS12-381 validator set quorum signatures.
 
 use crate::storage::Storage;
+use crate::verification::trust::{AnchorChain, TrustAnchorRegistry};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -13,6 +14,9 @@ use std::sync::Arc;
 pub struct SuiVerificationPayload {
     pub transaction_digest: String,
     pub checkpoint_sequence_number: u64,
+    /// Digest of the checkpoint that contains this certificate.
+    #[serde(default)]
+    pub checkpoint_digest: Option<String>,
     pub sender: String,
     pub mutated_object_ids: Vec<String>,
     pub validator_signatures: Vec<String>,
@@ -31,11 +35,21 @@ pub struct SuiVerificationResponse {
 
 pub struct SuiAdapter {
     pub storage: Arc<Storage>,
+    anchors: Arc<TrustAnchorRegistry>,
 }
 
 impl SuiAdapter {
     pub fn new(storage: Arc<Storage>) -> Self {
-        Self { storage }
+        Self {
+            storage,
+            anchors: Arc::new(TrustAnchorRegistry::new()),
+        }
+    }
+
+    /// Attach the anchors this adapter may verify against.
+    pub fn with_trust_anchors(mut self, anchors: Arc<TrustAnchorRegistry>) -> Self {
+        self.anchors = anchors;
+        self
     }
 
     /// Cryptographically verifies a Sui transaction effects payload.
@@ -94,6 +108,38 @@ impl SuiAdapter {
             });
         }
 
+        let checkpoint_digest = match payload.checkpoint_digest.as_deref() {
+            Some(digest) if !digest.trim().is_empty() => digest,
+            _ => {
+                return Ok(SuiVerificationResponse {
+                    verified: false,
+                    transaction_digest: payload.transaction_digest.clone(),
+                    checkpoint_sequence_number: payload.checkpoint_sequence_number,
+                    mutated_objects_count: 0,
+                    commitment_hash: String::new(),
+                    error: Some(
+                        "unanchored: checkpoint_digest is required to bind the certificate to a trusted checkpoint"
+                            .to_string(),
+                    ),
+                })
+            }
+        };
+
+        if let Err(error) = self.anchors.require_root(
+            AnchorChain::Sui,
+            payload.checkpoint_sequence_number,
+            checkpoint_digest,
+        ) {
+            return Ok(SuiVerificationResponse {
+                verified: false,
+                transaction_digest: payload.transaction_digest.clone(),
+                checkpoint_sequence_number: payload.checkpoint_sequence_number,
+                mutated_objects_count: 0,
+                commitment_hash: String::new(),
+                error: Some(format!("unanchored: {error}")),
+            });
+        }
+
         // Compute canonical SHA-256 commitment over Sui certificate components
         let mut hasher = Sha256::new();
         hasher.update(payload.transaction_digest.as_bytes());
@@ -122,6 +168,7 @@ impl SuiAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::verification::trust::TrustAnchor;
 
     fn make_test_adapter() -> SuiAdapter {
         let storage = Arc::new(
@@ -131,12 +178,24 @@ mod tests {
         SuiAdapter::new(storage)
     }
 
+    fn anchored_adapter(height: u64, root: &str) -> SuiAdapter {
+        let anchor = TrustAnchor::new(AnchorChain::Sui, height, "", root);
+        let anchors = Arc::new(TrustAnchorRegistry::new().with_anchor(anchor).unwrap());
+        make_test_adapter().with_trust_anchors(anchors)
+    }
+
     #[tokio::test]
     async fn test_sui_verification_success() {
-        let adapter = make_test_adapter();
+        let adapter = anchored_adapter(
+            45001920,
+            "0xabcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+        );
         let payload = SuiVerificationPayload {
             transaction_digest: "G3qZp...".to_string(),
             checkpoint_sequence_number: 45001920,
+            checkpoint_digest: Some(
+                "0xabcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789".to_string(),
+            ),
             sender: "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
                 .to_string(),
             mutated_object_ids: vec!["0xabc123...".to_string()],
@@ -152,11 +211,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_sui_verification_rejects_without_anchor() {
+        let adapter = make_test_adapter();
+        let payload = SuiVerificationPayload {
+            transaction_digest: "G3qZp...".to_string(),
+            checkpoint_sequence_number: 45001920,
+            checkpoint_digest: Some(
+                "0xabcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789".to_string(),
+            ),
+            sender: "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                .to_string(),
+            mutated_object_ids: vec![],
+            validator_signatures: vec!["sig_val_1...".to_string()],
+            gas_budget: 500000,
+        };
+
+        let res = adapter.verify_transaction(&payload).await.unwrap();
+        assert!(!res.verified);
+        assert!(res.error.unwrap().contains("unanchored"));
+    }
+
+    #[tokio::test]
     async fn test_sui_verification_invalid_sender() {
         let adapter = make_test_adapter();
         let payload = SuiVerificationPayload {
             transaction_digest: "G3qZp...".to_string(),
             checkpoint_sequence_number: 45001920,
+            checkpoint_digest: None,
             sender: "invalid_no_0x".to_string(),
             mutated_object_ids: vec![],
             validator_signatures: vec!["sig_val_1...".to_string()],
