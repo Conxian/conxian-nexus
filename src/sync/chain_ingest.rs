@@ -116,15 +116,27 @@ pub async fn processed_burn_height(storage: &Storage) -> anyhow::Result<Option<u
 ///
 /// The replacement and orphan marker are applied in one transaction so a crash
 /// can never leave two `hard` burn blocks at the same height.
+/// Result of one persistence pass. `new_leaves` are the hashes that did not
+/// exist before, so callers can append instead of rebuilding the state tree.
+pub struct PersistOutcome {
+    pub written: u64,
+    pub new_leaves: Vec<String>,
+    pub reorged: bool,
+}
+
 pub async fn persist_burn_blocks(
     storage: &Storage,
     blocks: &[CommittedBurnBlock],
-) -> anyhow::Result<u64> {
+) -> anyhow::Result<PersistOutcome> {
     let mut tx = storage.pg_pool.begin().await?;
-    let mut written = 0u64;
+    let mut outcome = PersistOutcome {
+        written: 0,
+        new_leaves: Vec::new(),
+        reorged: false,
+    };
     for block in blocks {
         let height = block.height as i64;
-        sqlx::query(
+        let orphaned = sqlx::query(
             "UPDATE stacks_blocks SET state = 'orphaned' \
              WHERE height = $1 AND type = $2 AND state = 'hard' AND hash <> $3",
         )
@@ -132,22 +144,28 @@ pub async fn persist_burn_blocks(
         .bind(TYPE_BURN_BLOCK)
         .bind(&block.hash)
         .execute(&mut *tx)
-        .await?;
+        .await?
+        .rows_affected();
+        outcome.reorged |= orphaned > 0;
 
-        sqlx::query(
+        let inserted: bool = sqlx::query_scalar(
             "INSERT INTO stacks_blocks (hash, height, type, state) \
              VALUES ($1, $2, $3, 'hard') \
-             ON CONFLICT (hash) DO UPDATE SET height = EXCLUDED.height, state = EXCLUDED.state",
+             ON CONFLICT (hash) DO UPDATE SET height = EXCLUDED.height, state = EXCLUDED.state \
+             RETURNING (xmax = 0)",
         )
         .bind(&block.hash)
         .bind(height)
         .bind(TYPE_BURN_BLOCK)
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
-        written += 1;
+        if inserted {
+            outcome.new_leaves.push(block.hash.clone());
+        }
+        outcome.written += 1;
     }
     tx.commit().await?;
-    Ok(written)
+    Ok(outcome)
 }
 
 #[derive(Clone)]
@@ -190,9 +208,15 @@ impl ChainIngestor {
         if blocks.is_empty() {
             return Ok(0);
         }
-        let written = persist_burn_blocks(&self.storage, &blocks).await?;
-        self.refresh_state().await?;
-        Ok(written)
+        let outcome = persist_burn_blocks(&self.storage, &blocks).await?;
+        if outcome.reorged {
+            // An orphaned hash has to leave the tree, which only a rebuild can
+            // express.
+            self.refresh_state().await?;
+        } else if !outcome.new_leaves.is_empty() {
+            self.state.update_state_batch(&outcome.new_leaves);
+        }
+        Ok(outcome.written)
     }
 
     /// Rebuild the Nexus state tree from the committed burn blocks the node has
