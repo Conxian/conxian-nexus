@@ -7,6 +7,7 @@ use anyhow::{anyhow, Context};
 use chrono::Utc;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -218,6 +219,16 @@ impl KwilAdapter {
     }
 }
 
+/// SHA-256 over the canonical JSON encoding of a settlement payload.
+///
+/// `serde_json::Map` is ordered, so re-serialising the same value yields the
+/// same bytes and the provider can recompute the digest.
+pub fn settlement_payload_digest(payload: &serde_json::Value) -> anyhow::Result<String> {
+    let encoded = serde_json::to_vec(payload)
+        .context("Failed to serialise settlement payload for signing")?;
+    Ok(hex::encode(Sha256::digest(encoded)))
+}
+
 pub fn encode_payload_value(v: &str) -> String {
     v.replace('|', r"\|").replace('=', r"\=")
 }
@@ -247,14 +258,19 @@ impl KwilAdapter {
         proposal: KwilSettlementProposalCommitment,
     ) -> anyhow::Result<KwilReceipt> {
         let created_at = Utc::now().to_rfc3339();
+        // The settlement body travels in `params`, so it has to be inside the
+        // signed string too: a signature that covers only the envelope lets the
+        // body be replaced on the way to the provider.
+        let payload_sha256 = settlement_payload_digest(&proposal.payload)?;
         let payload = format!(
-            "nexus:kwil:settlement_proposal:v1|proposal_id={}|external_id={}|source={}|status={}|init_height={}|unlock_height={}|created_at={}",
+            "nexus:kwil:settlement_proposal:v1|proposal_id={}|external_id={}|source={}|status={}|init_height={}|unlock_height={}|payload_sha256={}|created_at={}",
             encode_payload_value(&proposal.proposal_id),
             encode_payload_value(&proposal.external_id),
             encode_payload_value(&proposal.source),
             encode_payload_value(&proposal.status),
             proposal.init_height,
             proposal.unlock_height,
+            payload_sha256,
             encode_payload_value(&created_at)
         );
         let signature = self.wallet.sign(&payload);
@@ -267,6 +283,7 @@ impl KwilAdapter {
             "source": proposal.source,
             "payload": proposal.payload,
             "status": proposal.status,
+            "payload_sha256": payload_sha256,
             "init_height": proposal.init_height,
             "unlock_height": proposal.unlock_height,
             "created_at": created_at,
@@ -338,6 +355,18 @@ pub mod tests {
     #[test]
     fn encode_payload_value_escapes_reserved_chars() {
         assert_eq!(encode_payload_value("a|b=c"), r"a\|b\=c");
+    }
+
+    #[test]
+    fn settlement_payload_digest_tracks_the_body() {
+        let first = settlement_payload_digest(&serde_json::json!({"amount": 100})).expect("digest");
+        let same = settlement_payload_digest(&serde_json::json!({"amount": 100})).expect("digest");
+        let different =
+            settlement_payload_digest(&serde_json::json!({"amount": 101})).expect("digest");
+
+        assert_eq!(first, same);
+        assert_ne!(first, different);
+        assert_eq!(first.len(), 64);
     }
 
     #[test]

@@ -72,7 +72,10 @@ pub struct ZkcpProofPayload {
     pub circuit_id: String,
     /// Hex-encoded SHA-256 hash commitment Y = H(s) expected in the HTLC.
     pub hash_commitment: String,
-    /// Hex-encoded Groth16 verifying key bytes (canonical compressed format).
+    /// Caller-supplied verifying key. Ignored: verification uses the key the
+    /// node is configured with, because a key that arrives with the proof
+    /// proves nothing. Retained for wire compatibility.
+    #[serde(default)]
     pub verifying_key_bytes: Vec<u8>,
     /// Hex-encoded Groth16 proof bytes (128 compressed bytes for BN254).
     pub proof_bytes: Vec<u8>,
@@ -93,8 +96,12 @@ impl ZkcpVerifier {
     ///
     /// Validates circuit identity, hash commitment format, deserializes the BN254 Groth16
     /// verifying key and proof, and verifies the pairing equations against public inputs.
-    pub fn verify_proof(&self, payload: &ZkcpProofPayload) -> Result<bool, ZkcpError> {
-        verify_groth16_statement(ZKCP_CIRCUIT_ID, payload)
+    pub fn verify_proof(
+        &self,
+        trusted_verifying_key: &[u8],
+        payload: &ZkcpProofPayload,
+    ) -> Result<bool, ZkcpError> {
+        verify_groth16_statement(ZKCP_CIRCUIT_ID, trusted_verifying_key, payload)
     }
 
     /// Utility helper to compute the expected SHA-256 hash commitment for a given pre-image secret.
@@ -112,6 +119,7 @@ impl ZkcpVerifier {
 /// evidence for another protocol that happens to use the same curve.
 pub fn verify_groth16_statement(
     expected_circuit_id: &str,
+    trusted_verifying_key: &[u8],
     payload: &ZkcpProofPayload,
 ) -> Result<bool, ZkcpError> {
     if payload.circuit_id != expected_circuit_id {
@@ -121,7 +129,13 @@ pub fn verify_groth16_statement(
         });
     }
 
-    if payload.verifying_key_bytes.is_empty() || payload.proof_bytes.is_empty() {
+    if trusted_verifying_key.is_empty() {
+        return Err(ZkcpError::InvalidVerifyingKey(
+            "no trusted verifying key is configured".to_string(),
+        ));
+    }
+
+    if payload.proof_bytes.is_empty() {
         return Err(ZkcpError::EmptyPayload);
     }
 
@@ -135,7 +149,7 @@ pub fn verify_groth16_statement(
     }
 
     // Deserialize Verifying Key
-    let mut vk_cursor = Cursor::new(&payload.verifying_key_bytes);
+    let mut vk_cursor = Cursor::new(trusted_verifying_key);
     let vk = VerifyingKey::<Bn254>::deserialize_compressed(&mut vk_cursor)
         .map_err(|e| ZkcpError::InvalidVerifyingKey(e.to_string()))?;
 
@@ -263,7 +277,8 @@ mod tests {
         let (vk, proof) = proving_fixture(Fr::from_be_bytes_mod_order(&commitment));
         let result = verify_groth16_statement(
             ZKCP_CIRCUIT_ID,
-            &payload(ZKCP_CIRCUIT_ID, commitment, vk, proof),
+            &vk,
+            &payload(ZKCP_CIRCUIT_ID, commitment, vk.clone(), proof),
         );
         assert_eq!(result, Ok(true));
     }
@@ -277,9 +292,9 @@ mod tests {
         let proven = [3u8; 32];
         let claimed = [9u8; 32];
         let (vk, proof) = proving_fixture(Fr::from_be_bytes_mod_order(&proven));
-        let mut payload = payload(ZKCP_CIRCUIT_ID, claimed, vk, proof);
+        let mut payload = payload(ZKCP_CIRCUIT_ID, claimed, vk.clone(), proof);
         payload.public_inputs = vec![proven];
-        let result = verify_groth16_statement(ZKCP_CIRCUIT_ID, &payload);
+        let result = verify_groth16_statement(ZKCP_CIRCUIT_ID, &vk, &payload);
         assert_eq!(result, Err(ZkcpError::CommitmentNotBound));
     }
 
@@ -295,7 +310,8 @@ mod tests {
         let (vk, proof) = proving_fixture(Fr::from(0u64));
         let result = verify_groth16_statement(
             ZKCP_CIRCUIT_ID,
-            &payload(ZKCP_CIRCUIT_ID, commitment, vk, proof),
+            &vk,
+            &payload(ZKCP_CIRCUIT_ID, commitment, vk.clone(), proof),
         );
         assert_eq!(result, Err(ZkcpError::NonCanonicalPublicInput { index: 0 }));
     }
@@ -308,7 +324,8 @@ mod tests {
         let (vk, proof) = proving_fixture(Fr::from_be_bytes_mod_order(&commitment));
         let result = verify_groth16_statement(
             ZKML_CIRCUIT_ID,
-            &payload(ZKCP_CIRCUIT_ID, commitment, vk, proof),
+            &vk,
+            &payload(ZKCP_CIRCUIT_ID, commitment, vk.clone(), proof),
         );
         assert_eq!(
             result,
@@ -342,7 +359,7 @@ mod tests {
             public_inputs: vec![],
         };
 
-        let err = verifier.verify_proof(&payload).unwrap_err();
+        let err = verifier.verify_proof(&[1, 2, 3], &payload).unwrap_err();
         assert_eq!(
             err,
             ZkcpError::CircuitMismatch {
@@ -359,11 +376,11 @@ mod tests {
             circuit_id: ZKCP_CIRCUIT_ID.to_string(),
             hash_commitment: "00".repeat(32),
             verifying_key_bytes: vec![],
-            proof_bytes: vec![1, 2, 3],
+            proof_bytes: vec![],
             public_inputs: vec![],
         };
 
-        let err = verifier.verify_proof(&payload).unwrap_err();
+        let err = verifier.verify_proof(&[1, 2, 3], &payload).unwrap_err();
         assert_eq!(err, ZkcpError::EmptyPayload);
     }
 
@@ -378,7 +395,7 @@ mod tests {
             public_inputs: vec![],
         };
 
-        let err = verifier.verify_proof(&payload).unwrap_err();
+        let err = verifier.verify_proof(&[1, 2, 3], &payload).unwrap_err();
         assert!(matches!(err, ZkcpError::MalformedHex(_)));
     }
 
@@ -393,8 +410,36 @@ mod tests {
             public_inputs: vec![],
         };
 
-        let err = verifier.verify_proof(&payload).unwrap_err();
+        let err = verifier.verify_proof(&[1, 2, 3], &payload).unwrap_err();
         assert!(matches!(err, ZkcpError::MalformedHex(_)));
+    }
+
+    #[test]
+    fn test_caller_supplied_verifying_key_is_ignored() {
+        // The payload carries a corrupted key. Verification must still succeed
+        // under the trusted key, proving the request's key is never read.
+        let commitment = [5u8; 32];
+        let (trusted_vk, proof) = proving_fixture(Fr::from_be_bytes_mod_order(&commitment));
+        let payload = payload(ZKCP_CIRCUIT_ID, commitment, vec![0xff; 64], proof);
+        assert_eq!(
+            verify_groth16_statement(ZKCP_CIRCUIT_ID, &trusted_vk, &payload),
+            Ok(true)
+        );
+    }
+
+    #[test]
+    fn test_unconfigured_verifying_key_fails_closed() {
+        let payload = ZkcpProofPayload {
+            circuit_id: ZKCP_CIRCUIT_ID.to_string(),
+            hash_commitment: "00".repeat(32),
+            verifying_key_bytes: vec![1, 2, 3],
+            proof_bytes: vec![1, 2, 3],
+            public_inputs: vec![],
+        };
+        assert!(matches!(
+            verify_groth16_statement(ZKCP_CIRCUIT_ID, &[], &payload),
+            Err(ZkcpError::InvalidVerifyingKey(_))
+        ));
     }
 
     #[test]
@@ -408,7 +453,7 @@ mod tests {
             public_inputs: vec![],
         };
 
-        let err = verifier.verify_proof(&payload).unwrap_err();
+        let err = verifier.verify_proof(&[0xff; 64], &payload).unwrap_err();
         assert!(matches!(err, ZkcpError::InvalidVerifyingKey(_)));
     }
 }

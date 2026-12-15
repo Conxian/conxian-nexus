@@ -62,10 +62,19 @@ Rules:
 | Groth16 | key version (informational) | `verifier_owner` | `sha256(verifying_key bytes)` |
 | Covenant | covenant version (informational) | `target_script_pubkey` (hex) | `sha256(concatenated stack ‖ target script)` |
 
-NEXUS-MERKLE-V1 is SHA-256 over 32-byte leaves with index-directed pairing:
-for leaf position `i`, each level hashes `left || right` where `left` is the
-sibling when the current index is odd. The anchor's `state_root` is the root
-the operator computed from the canonical block's ordered txids.
+NEXUS-MERKLE-V1 is domain-separated SHA-256. A leaf is
+`sha256(0x00 ‖ leaf_bytes)` and an internal node is
+`sha256(0x01 ‖ left ‖ right)`, with the last node duplicated when a level has an
+odd length. The tags keep the leaf space disjoint from the internal-node space:
+without them a 64-byte leaf equal to two child hashes hashes to exactly their
+parent, so the leaf could be replayed as an internal node and a proof forged
+across tree shapes. MMR leaves and peak merges use the same two tags. The
+anchor's `state_root` is the root the operator computed from the canonical
+block's ordered txids.
+
+This is a hash-format change. Roots computed before it (NEXUS-MERKLE-V0) do not
+match; a node must recompute and re-publish its root, and any anchor issued in
+the old format must be reissued from validated ingestion.
 
 The three proof-surface anchors are commitments, not chain checkpoints:
 
@@ -114,6 +123,46 @@ successful write and `load_initial_state` restores it from PostgreSQL on
 startup, so a restart never serves the genesis root alongside a processed
 height. The safety heartbeat refuses to clear safety mode while the tree is
 empty, so an advertised healthy state always has a state commitment behind it.
+
+## What each adapter actually proves
+
+| Adapter | Established by a success | Not established |
+| --- | --- | --- |
+| EVM | The receipt is included at the claimed transaction index under the anchored receipts root (RLP/MPT walk, `src/executor/evm_mpt.rs`) | The anchored root itself |
+| Cosmos | The Tendermint header hash matches the anchored header at that height | Validator signatures, quorum, chain-id, trusted-state transition |
+| Aptos | The state root matches the anchored root at that ledger version | JMT inclusion of the transaction, ledger proof |
+| Sui | The checkpoint digest matches the anchored digest | Validator certificate signatures and quorum |
+
+The three checkpoint adapters answer `assurance: "anchored_checkpoint"` on
+success and `"none"` on failure. Treat that as "this node's pinned checkpoint
+agrees", not as a light-client proof: `proof_nodes` and `validator_signatures`
+are committed to in the returned hash but are not verified, so they add no
+assurance. Turning them into real verifiers needs a Tendermint light client, a
+JMT verifier and a Sui certificate verifier respectively; until then the honest
+label is what the response carries.
+
+## Proof verifiers that carry their own trust material
+
+A verifier that reads its trust anchor out of the request proves nothing: the
+caller supplies both the claim and the rule. Three endpoints previously did
+this and now source their anchors from configuration.
+
+- **ZKCP / Groth16** (`POST /v1/verify/zkcp`). The verifying key is
+  `ZKCP_VERIFYING_KEY` (hex, compressed BN254). The `verifying_key_bytes` field
+  in the payload is ignored; it is still accepted so existing clients do not
+  break. With no key configured the endpoint answers `503
+  zkcp_verifier_unavailable`. ZKML is unaffected: it already looked its key up
+  from `ZKML_VK_B64_<MODEL>` and now passes that key to the same verifier.
+- **x402 settlement** (`POST /v1/settlement/x402/verify`). The Schnorr
+  signature check is genuine and always runs. The `authorization_token` is an
+  HMAC-SHA256 under `X402_TOKEN_KEY`; without that key no token is issued and
+  the field is absent from the response, because an unkeyed digest of public
+  fields is reproducible by anyone.
+- **Nostr telemetry**. Only `tenant_ref = sha256("conxian-tenant-v1:" ‖ api_key)`
+  is published, and the collector accepts an event only when its HMAC verifies
+  under the tenant secret looked up from that reference. A relay observer
+  cannot learn an API key and cannot inject usage for a tenant it does not
+  control.
 
 ## Failure behaviour
 

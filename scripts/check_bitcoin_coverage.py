@@ -26,9 +26,9 @@ SCOPED_LINE_RANGES: dict[str, list[tuple[int, int]] | None] = {
         (65, 76),  # deterministic invalid-request branch
     ],
     "src/api/rest.rs": [
-        (148, 257),  # app_router through rgb_routes
-        (366, 388),  # aggregate BIP-110-only metrics response + handler
-        (404, 443),  # get_mmr_proof handler
+        (150, 307),  # app_router through rgb_routes and get_rgb_contract
+        (414, 436),  # aggregate BIP-110-only metrics response + handler
+        (452, 491),  # get_mmr_proof handler
     ],
     "src/executor/rgb.rs": [
         (38, 45),   # rollout mode display

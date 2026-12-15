@@ -46,8 +46,11 @@ USER nexus
 EXPOSE 3000
 EXPOSE 50051
 
-# Set default environment variables
+# Set default environment variables. The container network is private; publish
+# ports only to the host loopback or front them with a TLS-terminating proxy.
+# Set NEXUS_ALLOW_CLEARTEXT_BIND=1 only for that private-network listener.
 ENV RUST_LOG=info
 ENV GRPC_PORT=50051
+ENV NEXUS_BIND_ADDR=0.0.0.0
 
 ENTRYPOINT ["docker-entrypoint.sh"]

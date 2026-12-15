@@ -365,11 +365,13 @@ async fn test_admin_write_requires_matching_bearer_when_admin_token_configured()
         )
         .await
         .unwrap();
-    // Authenticated is not committed: this fixture has no workflow database.
+    // Authenticated is not committed. This fixture configures no
+    // ADMIN_PUBLIC_KEYS, so the dual-signature gate refuses before any write
+    // and the response names the missing configuration.
     assert_eq!(ok_response.status(), StatusCode::SERVICE_UNAVAILABLE);
     let body = to_bytes(ok_response.into_body(), 8192).await.unwrap();
     let value: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(value["error"], "workflow_storage_unavailable");
+    assert_eq!(value["error"], "admin_public_keys_not_configured");
     assert!(value.get("auditEventId").is_none());
 }
 
