@@ -16,6 +16,7 @@
 //! `orphaned` in the same transaction that records its replacement. Full
 //! historical backfill and replay remain part of #516's wider acceptance.
 
+use crate::state::NexusState;
 use crate::storage::Storage;
 use serde::Deserialize;
 use sqlx::Row;
@@ -152,14 +153,20 @@ pub async fn persist_burn_blocks(
 #[derive(Clone)]
 pub struct ChainIngestor {
     storage: std::sync::Arc<Storage>,
+    state: std::sync::Arc<NexusState>,
     client: reqwest::Client,
     rpc_url: String,
 }
 
 impl ChainIngestor {
-    pub fn new(storage: std::sync::Arc<Storage>, rpc_url: String) -> Self {
+    pub fn new(
+        storage: std::sync::Arc<Storage>,
+        state: std::sync::Arc<NexusState>,
+        rpc_url: String,
+    ) -> Self {
         Self {
             storage,
+            state,
             client: reqwest::Client::new(),
             rpc_url,
         }
@@ -183,7 +190,30 @@ impl ChainIngestor {
         if blocks.is_empty() {
             return Ok(0);
         }
-        persist_burn_blocks(&self.storage, &blocks).await
+        let written = persist_burn_blocks(&self.storage, &blocks).await?;
+        self.refresh_state().await?;
+        Ok(written)
+    }
+
+    /// Rebuild the Nexus state tree from the committed burn blocks the node has
+    /// observed. The tree is a commitment to what this node actually ingested;
+    /// an empty tree means the node has observed nothing and must not advertise
+    /// a healthy state.
+    pub async fn refresh_state(&self) -> anyhow::Result<usize> {
+        let rows = sqlx::query(
+            "SELECT hash FROM stacks_blocks \
+             WHERE type = $1 AND state = 'hard' ORDER BY height ASC, hash ASC",
+        )
+        .bind(TYPE_BURN_BLOCK)
+        .fetch_all(&self.storage.pg_pool)
+        .await?;
+        let leaves: Vec<String> = rows
+            .iter()
+            .map(|row| row.try_get::<String, _>("hash"))
+            .collect::<Result<_, _>>()?;
+        let count = leaves.len();
+        self.state.set_initial_leaves(leaves);
+        Ok(count)
     }
 
     /// Catch-up loop: ingest, then wait. A failure is logged and retried; it is

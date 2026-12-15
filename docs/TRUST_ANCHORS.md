@@ -106,6 +106,15 @@ backend returns.
   key presented in the request must be one of the configured keys; with no keys
   configured every outcome is rejected.
 
+## Node state commitment
+
+The Nexus state root commits to the burn blocks this node has actually
+ingested, in ascending height order. Ingestion refreshes it after every
+successful write and `load_initial_state` restores it from PostgreSQL on
+startup, so a restart never serves the genesis root alongside a processed
+height. The safety heartbeat refuses to clear safety mode while the tree is
+empty, so an advertised healthy state always has a state commitment behind it.
+
 ## Failure behaviour
 
 Adapters never return an error for a missing or mismatched anchor. They return
