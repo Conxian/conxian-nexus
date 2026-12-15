@@ -40,7 +40,9 @@ fn is_telemetry_kind(kind: Kind) -> bool {
 }
 
 fn is_event_fresh(created_at: Timestamp, now: u64) -> bool {
-    created_at.as_secs().saturating_add(MAX_EVENT_AGE_SECONDS) >= now
+    let created = created_at.as_secs();
+    created <= now.saturating_add(MAX_EVENT_AGE_SECONDS)
+        && created.saturating_add(MAX_EVENT_AGE_SECONDS) >= now
 }
 
 /// Stable, one-way tenant reference published in place of the API key.
@@ -96,8 +98,10 @@ fn verify_telemetry_hmac(
     mac.verify_slice(&received).is_ok()
 }
 
-fn dedup_key_for_event(event_id: &str) -> String {
-    format!("nostr_dedup:{}", event_id)
+fn dedup_key_for_telemetry(tenant_ref: &str, hmac: &str) -> String {
+    // Deduplicate on the authenticated payload, not the relay event id: a
+    // re-signed copy of the same event gets a new id but the same HMAC.
+    format!("nostr_dedup:{}:{}", tenant_ref, hmac)
 }
 
 fn determine_bridge_action(is_new: bool, api_key_exists: bool) -> BridgeAction {
@@ -258,6 +262,15 @@ impl NostrCollector {
         let payload = parse_telemetry_payload(&event.content)?;
         let tenant_ref = payload.tenant_ref.clone();
 
+        let now = Timestamp::now().as_secs() as i64;
+        if (now - payload.timestamp).abs() > MAX_EVENT_AGE_SECONDS as i64 {
+            tracing::warn!(
+                "Nostr Collector: ignoring telemetry with stale payload timestamp: {}",
+                event_id
+            );
+            return Ok(());
+        }
+
         tracing::debug!(
             "Nostr Collector: processing event {} for tenant {}",
             event_id,
@@ -302,16 +315,17 @@ impl NostrCollector {
         }
 
         // 2. Deduplication check using Redis
-        let dedup_key = dedup_key_for_event(&event_id);
+        let dedup_key = dedup_key_for_telemetry(&tenant_ref, &payload.hmac);
         let is_new: bool = redis::cmd("SET")
             .arg(&dedup_key)
             .arg(1)
             .arg("NX")
             .arg("EX")
             .arg(86400) // Keep dedup for 24h
-            .query_async::<()>(&mut conn)
+            .query_async::<Option<String>>(&mut conn)
             .await
-            .is_ok(); // Simplified for v0.27
+            .map(|result| result.is_some())
+            .unwrap_or(false);
 
         if determine_bridge_action(is_new, true) == BridgeAction::IgnoreDuplicate {
             tracing::debug!("Nostr Collector: duplicate event ignored: {}", event_id);
@@ -494,11 +508,25 @@ mod tests {
     }
 
     #[test]
-    fn test_dedup_key_for_event_is_stable() {
+    fn test_dedup_key_for_telemetry_is_stable() {
         assert_eq!(
-            dedup_key_for_event("abc123"),
-            "nostr_dedup:abc123".to_string()
+            dedup_key_for_telemetry("tenant", "hmac"),
+            "nostr_dedup:tenant:hmac".to_string()
         );
+    }
+
+    #[test]
+    fn freshness_rejects_old_and_far_future_events() {
+        let now = 1_700_000_000u64;
+        assert!(is_event_fresh(Timestamp::from(now), now));
+        assert!(!is_event_fresh(
+            Timestamp::from(now - MAX_EVENT_AGE_SECONDS - 1),
+            now
+        ));
+        assert!(!is_event_fresh(
+            Timestamp::from(now + MAX_EVENT_AGE_SECONDS + 1),
+            now
+        ));
     }
 
     #[test]

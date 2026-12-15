@@ -430,6 +430,8 @@ async fn main() -> anyhow::Result<()> {
     // routinely built without --release. Opting out has to be explicit.
     let grpc_skip_auth = cfg!(debug_assertions)
         && std::env::var("NEXUS_GRPC_DEV_SKIP_AUTH").ok().as_deref() == Some("1");
+    let grpc_bind_addr = config.bind_addr.clone();
+    let grpc_allow_cleartext = config.allow_cleartext_bind;
     let grpc_handle = tokio::spawn(async move {
         if let Err(e) = api::grpc::start_grpc_server(
             grpc_storage,
@@ -437,6 +439,8 @@ async fn main() -> anyhow::Result<()> {
             grpc_executor,
             grpc_port,
             grpc_skip_auth,
+            &grpc_bind_addr,
+            grpc_allow_cleartext,
         )
         .await
         {

@@ -375,6 +375,19 @@ pub async fn start_rest_server(
     port: u16,
     config: Arc<Config>,
 ) -> anyhow::Result<()> {
+    let bind_addr = config.bind_addr.clone();
+    let allow_cleartext_bind = config.allow_cleartext_bind;
+    if !crate::config::is_loopback_host(&bind_addr) && !allow_cleartext_bind {
+        anyhow::bail!(
+            "refusing to expose the cleartext REST listener on {bind_addr}; terminate TLS at a proxy or set NEXUS_ALLOW_CLEARTEXT_BIND=1"
+        );
+    }
+    if !crate::config::is_loopback_host(&bind_addr) {
+        tracing::warn!(
+            bind_addr = %bind_addr,
+            "REST listener is cleartext on a non-loopback interface; ensure a TLS-terminating proxy is in front of it"
+        );
+    }
     let app = app_router(
         storage,
         nexus_state,
@@ -386,7 +399,7 @@ pub async fn start_rest_server(
         config,
     );
 
-    let addr = format!("0.0.0.0:{}", port);
+    let addr = crate::config::socket_addr(&bind_addr, port);
     let listener = TcpListener::bind(&addr).await?;
     tracing::info!("REST API server listening on {}", addr);
     axum::serve(listener, app).await?;

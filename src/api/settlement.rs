@@ -507,6 +507,7 @@ pub async fn verify_x402_settlement_handler(
 
 pub async fn settlement_trigger_handler(
     State(state): State<AppState>,
+    _credential: crate::api::auth::ApiWriteCredential,
     Json(payload): Json<ExternalSettlementTrigger>,
 ) -> impl IntoResponse {
     tracing::info!(
