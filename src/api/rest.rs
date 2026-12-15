@@ -375,6 +375,19 @@ pub async fn start_rest_server(
     port: u16,
     config: Arc<Config>,
 ) -> anyhow::Result<()> {
+    let bind_addr = config.bind_addr.clone();
+    let allow_cleartext_bind = config.allow_cleartext_bind;
+    if !crate::config::is_loopback_host(&bind_addr) && !allow_cleartext_bind {
+        anyhow::bail!(
+            "refusing to expose the cleartext REST listener on {bind_addr}; terminate TLS at a proxy or set NEXUS_ALLOW_CLEARTEXT_BIND=1"
+        );
+    }
+    if !crate::config::is_loopback_host(&bind_addr) {
+        tracing::warn!(
+            bind_addr = %bind_addr,
+            "REST listener is cleartext on a non-loopback interface; ensure a TLS-terminating proxy is in front of it"
+        );
+    }
     let app = app_router(
         storage,
         nexus_state,
@@ -386,7 +399,7 @@ pub async fn start_rest_server(
         config,
     );
 
-    let addr = format!("0.0.0.0:{}", port);
+    let addr = crate::config::socket_addr(&bind_addr, port);
     let listener = TcpListener::bind(&addr).await?;
     tracing::info!("REST API server listening on {}", addr);
     axum::serve(listener, app).await?;
@@ -668,6 +681,25 @@ mod tests {
     ) -> axum::Router {
         let mut config = Config::default_test();
         config.experimental_apis_enabled = enabled;
+        build_test_router(anchors, config, rgb_mode, known_contracts).await
+    }
+
+    pub(crate) async fn test_router_with_config(config: Config) -> axum::Router {
+        build_test_router(
+            TrustAnchorRegistry::new(),
+            config,
+            RGBRolloutMode::Disabled,
+            HashSet::new(),
+        )
+        .await
+    }
+
+    async fn build_test_router(
+        anchors: TrustAnchorRegistry,
+        mut config: Config,
+        rgb_mode: RGBRolloutMode,
+        known_contracts: HashSet<String>,
+    ) -> axum::Router {
         // These tests intentionally have no safety-state backend, even when CI
         // provides a separate Redis service on its default port.
         config.redis_url = "redis://127.0.0.1:1/".into();
@@ -693,6 +725,41 @@ mod tests {
             None,
             config,
         )
+    }
+
+    #[tokio::test]
+    async fn start_rest_server_refuses_non_loopback_cleartext_bind() {
+        let mut config = Config::default_test();
+        config.redis_url = "redis://127.0.0.1:1/".into();
+        config.bind_addr = "0.0.0.0".into();
+        config.allow_cleartext_bind = false;
+        let config = Arc::new(config);
+        let storage = Arc::new(Storage::from_config_lazy(&config).unwrap());
+        let nexus_state = Arc::new(NexusState::new());
+        let executor = Arc::new(NexusExecutor::new(
+            storage.clone(),
+            RGBRolloutMode::Disabled,
+            HashSet::new(),
+        ));
+        let tableland = Arc::new(TablelandAdapter::new(
+            storage.clone(),
+            config.tableland_base_url.clone(),
+        ));
+
+        let error = start_rest_server(
+            storage,
+            nexus_state,
+            executor,
+            None,
+            tableland,
+            None,
+            None,
+            0,
+            config,
+        )
+        .await
+        .expect_err("non-loopback cleartext bind must fail closed");
+        assert!(error.to_string().contains("refusing"));
     }
 
     #[tokio::test]
@@ -1161,10 +1228,37 @@ async fn verify_frost(
 }
 
 async fn verify_zkcp(
+    State(state): State<AppState>,
     Json(payload): Json<crate::verification::ZkcpProofPayload>,
 ) -> impl IntoResponse {
+    // The verifying key must come from configuration. Deserializing it from the
+    // request let any caller pair their own key with their own proof and get
+    // `valid: true`.
+    let Some(configured_key) = state.config.zkcp_verifying_key.as_deref() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "valid": false,
+                "error": "zkcp_verifier_unavailable",
+                "message": "ZKCP verification is unavailable until ZKCP_VERIFYING_KEY is configured",
+            })),
+        )
+            .into_response();
+    };
+    let trusted_key = match hex::decode(configured_key.trim().trim_start_matches("0x")) {
+        Ok(key) if !key.is_empty() => key,
+        _ => {
+            tracing::error!("ZKCP_VERIFYING_KEY is not valid hex");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "valid": false, "error": "misconfigured" })),
+            )
+                .into_response();
+        }
+    };
+
     let verifier = crate::verification::ZkcpVerifier::new();
-    match verifier.verify_proof(&payload) {
+    match verifier.verify_proof(&trusted_key, &payload) {
         Ok(true) => (
             StatusCode::OK,
             Json(serde_json::json!({ "valid": true, "circuit_id": payload.circuit_id })),
@@ -1280,7 +1374,8 @@ async fn verify_proof_envelope(
 
 #[cfg(test)]
 mod verify_endpoint_tests {
-    use super::tests::{test_router_with_anchors, test_router_with_state};
+    use super::tests::{test_router_with_anchors, test_router_with_config, test_router_with_state};
+    use crate::config::Config;
     use crate::executor::rgb::RGBRolloutMode;
     use crate::verification::trust::{AnchorChain, TrustAnchor, TrustAnchorRegistry};
     use axum::http::{Request, StatusCode};
@@ -1289,8 +1384,34 @@ mod verify_endpoint_tests {
     use tower::ServiceExt;
 
     #[tokio::test]
-    async fn test_verify_zkcp_endpoint_bad_request() {
+    async fn test_verify_zkcp_endpoint_fails_closed_without_a_configured_key() {
         let app = test_router_with_state(true, RGBRolloutMode::Disabled, HashSet::new()).await;
+        let payload = crate::verification::ZkcpProofPayload {
+            circuit_id: "invalid_circuit".to_string(),
+            hash_commitment: "00".repeat(32),
+            verifying_key_bytes: vec![1, 2, 3],
+            proof_bytes: vec![1, 2, 3],
+            public_inputs: vec![],
+        };
+
+        let req = Request::builder()
+            .method("POST")
+            .uri("/v1/verify/zkcp")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                serde_json::to_vec(&payload).unwrap(),
+            ))
+            .unwrap();
+
+        let response = app.oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn test_verify_zkcp_endpoint_bad_request() {
+        let mut config = Config::default_test();
+        config.zkcp_verifying_key = Some("0102030405".to_string());
+        let app = test_router_with_config(config).await;
         let payload = crate::verification::ZkcpProofPayload {
             circuit_id: "invalid_circuit".to_string(),
             hash_commitment: "00".repeat(32),

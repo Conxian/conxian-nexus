@@ -3,6 +3,13 @@
 `REST_PORT` is the explicit HTTP-port override. When it is absent, `PORT` is used;
 when both are absent, the default is 3000. Invalid, empty, zero and out-of-range
 explicit values fail configuration. gRPC continues to use `GRPC_PORT` separately.
+`NEXUS_BIND_ADDR` selects the listener interface for both REST and gRPC and
+defaults to `127.0.0.1`. Binding a cleartext listener to any non-loopback
+address requires the explicit `NEXUS_ALLOW_CLEARTEXT_BIND=1` opt-in and logs a
+warning. Terminate TLS at a reverse proxy before exposing either port; the
+container image sets `NEXUS_BIND_ADDR=0.0.0.0` but not the opt-in, so a bare
+`docker run` fails closed; `docker-compose.yml` sets the opt-in for its private
+network and publishes the ports on host loopback only.
 
 `GET /live` reports process liveness. `GET /health`, `/v1/status` and the proof
 manifest's health field require a PostgreSQL query and the existing Redis safety

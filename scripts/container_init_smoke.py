@@ -105,6 +105,7 @@ def main():
             "--env", f"REDIS_URL=redis://:{password}@{redis}:6379",
             "--env", "NEXUS_ADMIN_API_TOKEN=" + secrets.token_hex(32),
             "--env", "ORACLE_ENABLED=false", "--env", "NEXUS_EXPERIMENTAL_APIS=false",
+            "--env", "NEXUS_ALLOW_CLEARTEXT_BIND=1",
             "--env", f"STACKS_NODE_RPC_URL=http://{rpc}:8080",
             "--env", f"STACKS_NODE_WS_URL=ws://{rpc}:8080", args.image,
         )

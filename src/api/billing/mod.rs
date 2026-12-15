@@ -190,7 +190,12 @@ enum GraceStatus {
 enum TelemetryAuthError {
     InvalidApiKey,
     InvalidHmac,
+    StaleTimestamp,
 }
+
+/// Maximum accepted clock skew for telemetry timestamps. Requests outside this
+/// window are rejected so a captured request cannot be replayed later.
+const TELEMETRY_MAX_SKEW_SECONDS: i64 = 300;
 
 #[derive(Debug, PartialEq)]
 enum QuotaDecision {
@@ -270,6 +275,12 @@ fn validate_telemetry_auth(
     }
 
     let secret = data.get("secret").cloned().unwrap_or_default();
+
+    // Reject stale (or future-dated) timestamps before any counter is touched.
+    let now = Utc::now().timestamp();
+    if (now - payload.timestamp).abs() > TELEMETRY_MAX_SKEW_SECONDS {
+        return Err(TelemetryAuthError::StaleTimestamp);
+    }
 
     // Compute expected HMAC
     let message = format!("{}:{}", payload.signature_hash, payload.timestamp);
@@ -422,6 +433,26 @@ async fn track_signature(
         Err(TelemetryAuthError::InvalidHmac) => {
             return (StatusCode::UNAUTHORIZED, "Invalid HMAC").into_response();
         }
+        Err(TelemetryAuthError::StaleTimestamp) => {
+            return (StatusCode::UNAUTHORIZED, "Stale Telemetry Timestamp").into_response();
+        }
+    }
+
+    // Replay protection: the HMAC is deterministic over (signature_hash,
+    // timestamp), so a repeated request produces the same key. Only the first
+    // submission within the freshness window increments usage.
+    let replay_key = format!("telemetry:seen:{}:{}", payload.api_key, payload.hmac);
+    let first_seen: Option<String> = redis::cmd("SET")
+        .arg(&replay_key)
+        .arg("1")
+        .arg("NX")
+        .arg("EX")
+        .arg(TELEMETRY_MAX_SKEW_SECONDS * 2)
+        .query_async(&mut conn)
+        .await
+        .unwrap_or(None);
+    if first_seen.is_none() {
+        return (StatusCode::CONFLICT, "Replayed Telemetry Request").into_response();
     }
 
     // [CON-473] PoC: Publish to Nostr if enabled. The event carries a one-way
@@ -539,12 +570,16 @@ async fn upgrade_tier(
     };
 
     let redis_key = format!("apikey:{}", payload.api_key);
-    let _current_tier: Option<String> = redis::cmd("HGET")
+    let key_exists: bool = redis::cmd("EXISTS")
         .arg(&redis_key)
-        .arg("tier")
         .query_async(&mut conn)
         .await
-        .unwrap_or(None);
+        .unwrap_or(false);
+    if !key_exists {
+        // Do not mint invoices for arbitrary key strings: that would let an
+        // unauthenticated caller fill Redis with unbounded invoice records.
+        return (StatusCode::NOT_FOUND, "Unknown API key").into_response();
+    }
 
     let amount_sats = match target_tier {
         SubscriptionTier::Pro => PRO_UPGRADE_SATS,
@@ -680,7 +715,7 @@ mod tests {
         let payload = TelemetryRequest {
             api_key: "cxl_unknown".to_string(),
             signature_hash: "abc123".to_string(),
-            timestamp: 1_700_000_000,
+            timestamp: Utc::now().timestamp(),
             hmac: "bad".to_string(),
         };
 
@@ -693,7 +728,7 @@ mod tests {
         let payload = TelemetryRequest {
             api_key: "cxl_known".to_string(),
             signature_hash: "abc123".to_string(),
-            timestamp: 1_700_000_000,
+            timestamp: Utc::now().timestamp(),
             hmac: "bad".to_string(),
         };
 
@@ -707,7 +742,7 @@ mod tests {
     #[test]
     fn test_validate_telemetry_auth_accepts_valid_hmac() {
         let signature_hash = "abc123";
-        let timestamp = 1_700_000_000;
+        let timestamp = Utc::now().timestamp();
         let secret = "secret123";
         let payload = TelemetryRequest {
             api_key: "cxl_known".to_string(),
@@ -721,6 +756,23 @@ mod tests {
 
         let result = validate_telemetry_auth(&data, &payload);
         assert_eq!(result, Ok(()));
+    }
+
+    #[test]
+    fn test_validate_telemetry_auth_rejects_stale_timestamp() {
+        let signature_hash = "abc123";
+        let timestamp = Utc::now().timestamp() - (TELEMETRY_MAX_SKEW_SECONDS + 60);
+        let secret = "secret123";
+        let payload = TelemetryRequest {
+            api_key: "cxl_known".to_string(),
+            signature_hash: signature_hash.to_string(),
+            timestamp,
+            hmac: compute_expected_hmac(secret, signature_hash, timestamp),
+        };
+        let mut data = HashMap::new();
+        data.insert("secret".to_string(), secret.to_string());
+        let result = validate_telemetry_auth(&data, &payload);
+        assert_eq!(result, Err(TelemetryAuthError::StaleTimestamp));
     }
 
     #[test]

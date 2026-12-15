@@ -1,5 +1,29 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+/// Domain tags separate the leaf space from the internal-node space.
+///
+/// Without them a 64-byte leaf whose content is two child hashes hashes to
+/// exactly the parent of those children, so a leaf can be replayed as an
+/// internal node and a proof can be forged across tree shapes.
+const LEAF_TAG: u8 = 0x00;
+const NODE_TAG: u8 = 0x01;
+
+fn hash_leaf(bytes: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update([LEAF_TAG]);
+    hasher.update(bytes);
+    hasher.finalize().into()
+}
+
+fn hash_node(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update([NODE_TAG]);
+    hasher.update(left);
+    hasher.update(right);
+    hasher.finalize().into()
+}
+
 use std::sync::Mutex;
 
 pub mod epoch;
@@ -115,29 +139,16 @@ impl NexusState {
         }
 
         let mut levels = Vec::new();
-        let mut current_level: Vec<[u8; 32]> = leaves
-            .iter()
-            .map(|l| {
-                let mut hasher = Sha256::new();
-                hasher.update(l.as_bytes());
-                hasher.finalize().into()
-            })
-            .collect();
+        let mut current_level: Vec<[u8; 32]> =
+            leaves.iter().map(|l| hash_leaf(l.as_bytes())).collect();
 
         levels.push(current_level.clone());
 
         while current_level.len() > 1 {
             let mut next_level = Vec::with_capacity(current_level.len().div_ceil(2));
             for chunk in current_level.chunks(2) {
-                let mut hasher = Sha256::new();
-                if chunk.len() == 2 {
-                    hasher.update(chunk[0]);
-                    hasher.update(chunk[1]);
-                } else {
-                    hasher.update(chunk[0]);
-                    hasher.update(chunk[0]);
-                }
-                next_level.push(hasher.finalize().into());
+                let right = if chunk.len() == 2 { chunk[1] } else { chunk[0] };
+                next_level.push(hash_node(&chunk[0], &right));
             }
             current_level = next_level;
             levels.push(current_level.clone());
@@ -366,24 +377,21 @@ pub fn get_mmr_path(pos: u64, leaf_count: u64) -> Vec<u64> {
 }
 
 pub fn verify_merkle_proof(proof: &MerkleProof) -> bool {
-    let mut hasher = Sha256::new();
-    hasher.update(proof.leaf.as_bytes());
-    let mut current_hash: [u8; 32] = hasher.finalize().into();
+    let mut current_hash: [u8; 32] = hash_leaf(proof.leaf.as_bytes());
 
     for (sibling_hash_str, is_left) in &proof.path {
-        let sibling_hash = match hex::decode(sibling_hash_str.trim_start_matches("0x")) {
-            Ok(h) => h,
-            Err(_) => return false,
+        let sibling_hash: [u8; 32] = match hex::decode(sibling_hash_str.trim_start_matches("0x")) {
+            Ok(h) if h.len() == 32 => match h.try_into() {
+                Ok(hash) => hash,
+                Err(_) => return false,
+            },
+            _ => return false,
         };
-        let mut hasher = Sha256::new();
-        if *is_left {
-            hasher.update(current_hash);
-            hasher.update(sibling_hash);
+        current_hash = if *is_left {
+            hash_node(&current_hash, &sibling_hash)
         } else {
-            hasher.update(sibling_hash);
-            hasher.update(current_hash);
-        }
-        current_hash = hasher.finalize().into();
+            hash_node(&sibling_hash, &current_hash)
+        };
     }
 
     let final_root = format!("0x{}", hex::encode(current_hash));
@@ -412,9 +420,7 @@ impl MMRFoundation {
     }
 
     pub fn add_leaf(&mut self, leaf: &[u8]) -> Vec<(u64, [u8; 32])> {
-        let mut hasher = Sha256::new();
-        hasher.update(leaf);
-        let mut current_hash: [u8; 32] = hasher.finalize().into();
+        let mut current_hash: [u8; 32] = hash_leaf(leaf);
 
         let mut added_nodes = Vec::new();
         let leaf_pos = self.node_count;
@@ -425,10 +431,7 @@ impl MMRFoundation {
 
         while pos & 1 == 1 {
             let peak = self.peaks.pop().expect("Peak must exist if bit is set");
-            let mut hasher = Sha256::new();
-            hasher.update(peak);
-            hasher.update(current_hash);
-            current_hash = hasher.finalize().into();
+            current_hash = hash_node(&peak, &current_hash);
 
             let internal_pos = self.node_count;
             added_nodes.push((internal_pos, current_hash));
@@ -450,10 +453,7 @@ impl MMRFoundation {
 
         let mut root_hash = self.peaks[0];
         for peak in &self.peaks[1..] {
-            let mut hasher = Sha256::new();
-            hasher.update(peak);
-            hasher.update(root_hash);
-            root_hash = hasher.finalize().into();
+            root_hash = hash_node(peak, &root_hash);
         }
 
         format!("0x{}", hex::encode(root_hash))
@@ -493,6 +493,29 @@ mod tests {
             root,
             "0x0000000000000000000000000000000000000000000000000000000000000000"
         );
+    }
+
+    #[test]
+    fn leaf_and_internal_hashes_live_in_different_spaces() {
+        // Two sibling leaves, then their parent. Presenting the concatenation of
+        // the two child hashes as a leaf must not reproduce the parent hash.
+        let left = hash_leaf(b"tx-a");
+        let right = hash_leaf(b"tx-b");
+        let parent = hash_node(&left, &right);
+
+        let mut concatenated = Vec::new();
+        concatenated.extend_from_slice(&left);
+        concatenated.extend_from_slice(&right);
+        assert_ne!(hash_leaf(&concatenated), parent);
+
+        // The classic forgery: an empty-path proof for that concatenated leaf
+        // claimed against the real root.
+        let forged = MerkleProof {
+            leaf: hex::encode(&concatenated),
+            path: Vec::new(),
+            root: format!("0x{}", hex::encode(parent)),
+        };
+        assert!(!verify_merkle_proof(&forged));
     }
 
     #[test]

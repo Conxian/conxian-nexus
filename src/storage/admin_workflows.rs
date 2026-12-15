@@ -221,6 +221,21 @@ impl WorkflowStore {
             .bind(kind).bind(i64::from(limit)).bind(i64::from(offset)).fetch_all(&self.pool).await?)
     }
 
+    /// Fetch one workflow entity. `None` means nothing was ever recorded.
+    pub async fn entity(&self, kind: &str, id: &str) -> Result<Option<Entity>, WorkflowError> {
+        if !matches!(kind, "release" | "governance") || id.trim().is_empty() {
+            return Err(WorkflowError::InvalidInput);
+        }
+        Ok(sqlx::query_as(
+            "SELECT id,title,status,owner,updated_at FROM admin_workflow_entities \
+             WHERE kind = $1 AND id = $2",
+        )
+        .bind(kind)
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
     pub async fn audit(&self, limit: u32, offset: u32) -> Result<Vec<AuditEvent>, WorkflowError> {
         if !(1..=1000).contains(&limit) || offset > 1_000_000 {
             return Err(WorkflowError::InvalidInput);

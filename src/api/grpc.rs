@@ -412,8 +412,21 @@ pub async fn start_grpc_server(
     executor: Arc<NexusExecutor>,
     port: u16,
     skip_auth: bool,
+    bind_addr: &str,
+    allow_cleartext_bind: bool,
 ) -> anyhow::Result<()> {
-    let addr = format!("0.0.0.0:{}", port).parse()?;
+    if !crate::config::is_loopback_host(bind_addr) && !allow_cleartext_bind {
+        anyhow::bail!(
+            "refusing to expose the cleartext gRPC listener on {bind_addr}; terminate TLS at a proxy or set NEXUS_ALLOW_CLEARTEXT_BIND=1"
+        );
+    }
+    if !crate::config::is_loopback_host(bind_addr) {
+        tracing::warn!(
+            bind_addr = %bind_addr,
+            "gRPC listener is cleartext on a non-loopback interface; ensure a TLS-terminating proxy is in front of it"
+        );
+    }
+    let addr = crate::config::socket_addr(bind_addr, port).parse()?;
     let nexus_service = NexusGrpcService {
         storage,
         nexus_state,
