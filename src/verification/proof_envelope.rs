@@ -4,8 +4,10 @@
 //! curve parameters, verifying key digest commitments, public input bindings,
 //! state root bindings, and verifier ownership assertions across Nexus and Gateway boundaries.
 
+use crate::verification::trust::{AnchorChain, TrustAnchorRegistry};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 use thiserror::Error;
 
 pub const PROOF_ENVELOPE_VERIFIER_ID: &str = "NEXUS-PROOF-ENVELOPE-V1";
@@ -28,6 +30,8 @@ pub enum ProofEnvelopeError {
     StateRootMismatch { expected: String, computed: String },
     #[error("Verifier ownership assertion failed for verifier '{verifier}': {reason}")]
     OwnershipError { verifier: String, reason: String },
+    #[error("unanchored: {0}")]
+    Unanchored(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -70,10 +74,24 @@ pub struct ProofEnvelopeResponse {
     pub message: String,
 }
 
-pub struct ProofEnvelopeVerifier;
+#[derive(Debug, Clone, Default)]
+pub struct ProofEnvelopeVerifier {
+    anchors: Arc<TrustAnchorRegistry>,
+}
 
 impl ProofEnvelopeVerifier {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Attach the anchors that name the verifying key for each owner.
+    pub fn with_trust_anchors(mut self, anchors: Arc<TrustAnchorRegistry>) -> Self {
+        self.anchors = anchors;
+        self
+    }
+
     pub fn verify_envelope(
+        &self,
         payload: &ProofEnvelopePayload,
     ) -> Result<ProofEnvelopeResponse, ProofEnvelopeError> {
         if payload.envelope_id.trim().is_empty() {
@@ -126,6 +144,17 @@ impl ProofEnvelopeVerifier {
         }
 
         let computed_vk_hash = hex::encode(Sha256::digest(&vk_bytes));
+
+        // The key must be the one this node anchors for the owner. A caller
+        // that supplies both the key and the expected hash proves nothing.
+        if let Err(error) = self.anchors.require_block(
+            AnchorChain::Groth16,
+            &payload.verifier_owner,
+            &computed_vk_hash,
+        ) {
+            return Err(ProofEnvelopeError::Unanchored(error.to_string()));
+        }
+
         if !payload.expected_vk_hash.is_empty()
             && !computed_vk_hash.eq_ignore_ascii_case(&payload.expected_vk_hash)
         {
@@ -143,9 +172,12 @@ impl ProofEnvelopeVerifier {
         }
         let computed_inputs_hash = hex::encode(hasher.finalize());
 
-        if !payload.expected_public_inputs_hash.is_empty()
-            && !computed_inputs_hash.eq_ignore_ascii_case(&payload.expected_public_inputs_hash)
-        {
+        if payload.expected_public_inputs_hash.trim().is_empty() {
+            return Err(ProofEnvelopeError::MissingField(
+                "expected_public_inputs_hash".into(),
+            ));
+        }
+        if !computed_inputs_hash.eq_ignore_ascii_case(&payload.expected_public_inputs_hash) {
             return Err(ProofEnvelopeError::PublicInputsHashMismatch {
                 expected: payload.expected_public_inputs_hash.clone(),
                 computed: computed_inputs_hash,
@@ -198,6 +230,24 @@ impl ProofEnvelopeVerifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::verification::trust::TrustAnchor;
+
+    fn anchored(payload: &ProofEnvelopePayload) -> ProofEnvelopeVerifier {
+        let vk_bytes = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            &payload.verifying_key_b64,
+        )
+        .expect("test key decodes");
+        let anchor = TrustAnchor::new(
+            AnchorChain::Groth16,
+            1,
+            &payload.verifier_owner,
+            hex::encode(Sha256::digest(&vk_bytes)),
+        );
+        ProofEnvelopeVerifier::new().with_trust_anchors(Arc::new(
+            TrustAnchorRegistry::new().with_anchor(anchor).unwrap(),
+        ))
+    }
 
     fn sample_valid_payload() -> ProofEnvelopePayload {
         let vk_bytes = b"sample_verifying_key_bytes";
@@ -235,7 +285,7 @@ mod tests {
     #[test]
     fn test_valid_proof_envelope() {
         let payload = sample_valid_payload();
-        let res = ProofEnvelopeVerifier::verify_envelope(&payload).unwrap();
+        let res = anchored(&payload).verify_envelope(&payload).unwrap();
         assert!(res.valid);
         assert!(res.state_root_bound);
         assert!(res.verifier_owner_verified);
@@ -246,7 +296,7 @@ mod tests {
     fn test_curve_mismatch_rejected() {
         let mut payload = sample_valid_payload();
         payload.curve = "secp256k1".into();
-        let err = ProofEnvelopeVerifier::verify_envelope(&payload).unwrap_err();
+        let err = anchored(&payload).verify_envelope(&payload).unwrap_err();
         assert!(matches!(err, ProofEnvelopeError::UnsupportedCurve(_)));
     }
 
@@ -254,15 +304,32 @@ mod tests {
     fn test_vk_hash_mismatch_rejected() {
         let mut payload = sample_valid_payload();
         payload.expected_vk_hash = "00".repeat(32);
-        let err = ProofEnvelopeVerifier::verify_envelope(&payload).unwrap_err();
+        let err = anchored(&payload).verify_envelope(&payload).unwrap_err();
         assert!(matches!(err, ProofEnvelopeError::VkHashMismatch { .. }));
+    }
+
+    #[test]
+    fn test_unanchored_owner_rejected() {
+        let payload = sample_valid_payload();
+        let err = ProofEnvelopeVerifier::new()
+            .verify_envelope(&payload)
+            .unwrap_err();
+        assert!(matches!(err, ProofEnvelopeError::Unanchored(_)));
+    }
+
+    #[test]
+    fn test_missing_public_inputs_hash_rejected() {
+        let mut payload = sample_valid_payload();
+        payload.expected_public_inputs_hash.clear();
+        let err = anchored(&payload).verify_envelope(&payload).unwrap_err();
+        assert!(matches!(err, ProofEnvelopeError::MissingField(_)));
     }
 
     #[test]
     fn test_verifier_owner_rejected() {
         let mut payload = sample_valid_payload();
         payload.verifier_owner = "unauthorized_owner".into();
-        let err = ProofEnvelopeVerifier::verify_envelope(&payload).unwrap_err();
+        let err = anchored(&payload).verify_envelope(&payload).unwrap_err();
         assert!(matches!(err, ProofEnvelopeError::OwnershipError { .. }));
     }
 }

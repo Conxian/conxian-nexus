@@ -57,11 +57,27 @@ Rules:
 | Sui | `checkpoint_sequence_number` | checkpoint digest | `checkpoint_digest` |
 | Aptos | `ledger_version` | state root | `state_root_hash` |
 | Solana | `slot` | `block_hash` | `block_hash` |
+| BitVM3 | gate-table version (informational) | `circuit_id` | NEXUS-BITVM3-CIRCUIT-V1 gate-table commitment |
+| Groth16 | key version (informational) | `verifier_owner` | `sha256(verifying_key bytes)` |
+| Covenant | covenant version (informational) | `target_script_pubkey` (hex) | `sha256(concatenated stack ‖ target script)` |
 
 NEXUS-MERKLE-V1 is SHA-256 over 32-byte leaves with index-directed pairing:
 for leaf position `i`, each level hashes `left || right` where `left` is the
 sibling when the current index is odd. The anchor's `state_root` is the root
 the operator computed from the canonical block's ordered txids.
+
+The three proof-surface anchors are commitments, not chain checkpoints:
+
+- **NEXUS-BITVM3-CIRCUIT-V1** orders gates by `gate_id` and hashes
+  `domain ‖ circuit_id ‖ (gate_id, gate_type, len, hash)…` with every hash
+  length-prefixed. Duplicate gate ids are rejected before evaluation.
+- **Proof envelopes** anchor the verifying key per `verifier_owner`.
+  `expected_vk_hash` and `expected_public_inputs_hash` are consistency checks
+  against what the caller supplied; they are not the source of trust. A missing
+  `expected_public_inputs_hash` is rejected outright.
+- **OP_CAT covenants** require `target_script_pubkey`; the computed state hash
+  must equal the anchor for that script. A covenant without a target script is
+  unanchored.
 
 ## Failure behaviour
 
@@ -83,7 +99,7 @@ The HTTP routes map that to a 400 response.
 
 ## Roadmap
 
-- Phase 2: BitVM3 circuit commitments, proof-envelope verifying keys, OP_CAT
-  covenant commitments.
+- Phase 2 (done): BitVM3 circuit commitments, proof-envelope verifying keys,
+  OP_CAT covenant commitments.
 - Phase 3: canonical BitVM block-hash binding and enclave attestation chains.
 - Phase 4: admin/DLC replay and authentication, workflow permissions.
