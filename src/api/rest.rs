@@ -255,7 +255,7 @@ pub fn app_router(
 }
 
 pub fn bitvm_routes(state: AppState) -> Router<AppState> {
-    // The deprecated /verify-state-root stub stays reachable (it only returns
+    // The deprecated /verify-state-root route stays reachable (it only returns
     // 501); the canonical verifier is an Enterprise feature.
     let canonical = canonical_bitvm_routes().layer(axum::middleware::from_fn_with_state(
         (
