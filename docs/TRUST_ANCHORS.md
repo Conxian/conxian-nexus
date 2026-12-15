@@ -95,6 +95,17 @@ fields `expected_enclave_measurement` and `trusted_enclave_measurements` are
 never used as evidence: the allowlist is only applied to the measurement the
 backend returns.
 
+## Approver and oracle identity
+
+- **Admin login** requires a server-issued, single-use challenge from
+  `GET /v1/admin/challenge` (120 s TTL). The signed message covers the
+  challenge, so a captured login cannot be replayed.
+- **Dual approval** counts distinct trusted admin keys, not distinct
+  signatures: one key can produce many valid signatures for the same message.
+- **DLC CET attestations** are verified only against `DLC_ORACLE_PUBKEYS`. The
+  key presented in the request must be one of the configured keys; with no keys
+  configured every outcome is rejected.
+
 ## Failure behaviour
 
 Adapters never return an error for a missing or mismatched anchor. They return
