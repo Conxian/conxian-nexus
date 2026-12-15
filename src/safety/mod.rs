@@ -4,6 +4,7 @@
 //! burn-block height, triggering a safety mode if the Nexus falls behind.
 
 use crate::executor::canonical_bitvm::{StacksBitcoinHeightProvider, TrustedBitcoinHeightProvider};
+use crate::state::NexusState;
 use crate::storage::Storage;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,7 @@ use tokio::time::{self, Duration};
 /// Monitors the health and sync status of the Nexus.
 pub struct NexusSafety {
     storage: Arc<Storage>,
+    state: Arc<NexusState>,
     max_drift: u64,
     rpc_url: String,
     gateway_url: Option<String>,
@@ -51,6 +53,16 @@ pub fn decode_safety_mode(raw: Option<&str>) -> anyhow::Result<bool> {
     }
 }
 
+/// A state root is observed only when the tree holds at least one leaf; the
+/// genesis root is all zeroes. Reporting a processed height while serving an
+/// empty state tree would advertise a health the node cannot back.
+pub fn state_is_observed(root: &str) -> bool {
+    root.trim()
+        .trim_start_matches("0x")
+        .chars()
+        .any(|digit| digit != '0')
+}
+
 fn validated_processed_burn_height(height: Option<i64>) -> anyhow::Result<u64> {
     match height {
         Some(height) if height > 0 => Ok(height as u64),
@@ -63,9 +75,15 @@ impl NexusSafety {
     pub const MAX_DRIFT_BLOCKS: u64 = 2;
 
     /// Creates a new safety monitor with a default max drift of 2 blocks.
-    pub fn new(storage: Arc<Storage>, rpc_url: String, gateway_url: Option<String>) -> Self {
+    pub fn new(
+        storage: Arc<Storage>,
+        state: Arc<NexusState>,
+        rpc_url: String,
+        gateway_url: Option<String>,
+    ) -> Self {
         Self {
             storage,
+            state,
             max_drift: Self::MAX_DRIFT_BLOCKS,
             height_provider: StacksBitcoinHeightProvider::new(rpc_url.clone()),
             rpc_url,
@@ -177,7 +195,26 @@ impl NexusSafety {
 
     /// Checks the health by comparing local processed height with external L1 height.
     #[tracing::instrument(skip(self))]
+    /// Seed the state tree from persisted observations when it is still empty.
+    /// A node with no committed burn blocks stays unobserved and therefore
+    /// unhealthy; a node whose ingestion has not run yet (for example right
+    /// after a restart) recovers without waiting for the ingest loop.
+    async fn ensure_state_observed(&self) -> anyhow::Result<bool> {
+        if state_is_observed(&self.state.get_state_root()) {
+            return Ok(true);
+        }
+        let leaves = crate::sync::chain_ingest::committed_burn_hashes(&self.storage).await?;
+        if leaves.is_empty() {
+            return Ok(false);
+        }
+        self.state.set_initial_leaves(leaves);
+        Ok(state_is_observed(&self.state.get_state_root()))
+    }
+
     async fn check_health(&self) -> anyhow::Result<()> {
+        if !self.ensure_state_observed().await? {
+            anyhow::bail!("Nexus state tree has no committed observations");
+        }
         let current_burn_height = self.get_external_burn_height().await?;
         let processed_height = self.get_processed_height().await?;
 
@@ -304,6 +341,22 @@ impl NexusSafety {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_state_tree_is_not_a_healthy_observation() {
+        assert!(!state_is_observed(&NexusState::new().get_state_root()));
+        assert!(!state_is_observed("0x0"));
+        assert!(!state_is_observed(""));
+        assert!(state_is_observed(
+            "0x0000000000000000000000000000000000000000000000000000000000000001"
+        ));
+    }
+
+    #[test]
+    fn malformed_safety_mode_values_are_never_cleared() {
+        assert!(decode_safety_mode(Some("maybe")).is_err());
+        assert!(decode_safety_mode(Some("2")).is_err());
+    }
 
     #[test]
     fn processed_burn_height_requires_a_positive_committed_observation() {
