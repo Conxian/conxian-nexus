@@ -249,9 +249,10 @@
     },
     "rand": {
       "allowed": [
+        "0.10.4",
+        "0.10.5",
         "0.8.8",
-        "0.9.5",
-        "0.10.4"
+        "0.9.5"
       ],
       "default": "0.10.4",
       "reason": "transitive duplicate; parent crates pin different majors",
