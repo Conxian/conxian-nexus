@@ -195,8 +195,24 @@ impl NexusSafety {
 
     /// Checks the health by comparing local processed height with external L1 height.
     #[tracing::instrument(skip(self))]
+    /// Seed the state tree from persisted observations when it is still empty.
+    /// A node with no committed burn blocks stays unobserved and therefore
+    /// unhealthy; a node whose ingestion has not run yet (for example right
+    /// after a restart) recovers without waiting for the ingest loop.
+    async fn ensure_state_observed(&self) -> anyhow::Result<bool> {
+        if state_is_observed(&self.state.get_state_root()) {
+            return Ok(true);
+        }
+        let leaves = crate::sync::chain_ingest::committed_burn_hashes(&self.storage).await?;
+        if leaves.is_empty() {
+            return Ok(false);
+        }
+        self.state.set_initial_leaves(leaves);
+        Ok(state_is_observed(&self.state.get_state_root()))
+    }
+
     async fn check_health(&self) -> anyhow::Result<()> {
-        if !state_is_observed(&self.state.get_state_root()) {
+        if !self.ensure_state_observed().await? {
             anyhow::bail!("Nexus state tree has no committed observations");
         }
         let current_burn_height = self.get_external_burn_height().await?;

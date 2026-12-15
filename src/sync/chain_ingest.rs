@@ -116,6 +116,22 @@ pub async fn processed_burn_height(storage: &Storage) -> anyhow::Result<Option<u
 ///
 /// The replacement and orphan marker are applied in one transaction so a crash
 /// can never leave two `hard` burn blocks at the same height.
+/// Committed burn-block hashes in the order the state tree commits to them.
+pub async fn committed_burn_hashes(storage: &Storage) -> anyhow::Result<Vec<String>> {
+    let rows = sqlx::query(
+        "SELECT hash FROM stacks_blocks \
+         WHERE type = $1 AND state = 'hard' ORDER BY height ASC, hash ASC",
+    )
+    .bind(TYPE_BURN_BLOCK)
+    .fetch_all(&storage.pg_pool)
+    .await?;
+    let mut leaves = Vec::with_capacity(rows.len());
+    for row in &rows {
+        leaves.push(row.try_get::<String, _>("hash")?);
+    }
+    Ok(leaves)
+}
+
 /// Result of one persistence pass. `new_leaves` are the hashes that did not
 /// exist before, so callers can append instead of rebuilding the state tree.
 pub struct PersistOutcome {
@@ -224,17 +240,7 @@ impl ChainIngestor {
     /// an empty tree means the node has observed nothing and must not advertise
     /// a healthy state.
     pub async fn refresh_state(&self) -> anyhow::Result<usize> {
-        let rows = sqlx::query(
-            "SELECT hash FROM stacks_blocks \
-             WHERE type = $1 AND state = 'hard' ORDER BY height ASC, hash ASC",
-        )
-        .bind(TYPE_BURN_BLOCK)
-        .fetch_all(&self.storage.pg_pool)
-        .await?;
-        let leaves: Vec<String> = rows
-            .iter()
-            .map(|row| row.try_get::<String, _>("hash"))
-            .collect::<Result<_, _>>()?;
+        let leaves = committed_burn_hashes(&self.storage).await?;
         let count = leaves.len();
         self.state.set_initial_leaves(leaves);
         Ok(count)
