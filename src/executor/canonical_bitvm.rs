@@ -5,6 +5,7 @@ use crate::executor::bitvm_groth16::{
     GatewayGroth16Envelope, Groth16Curve, NexusStateTransition, VerificationKeyId,
 };
 use crate::storage::Storage;
+use crate::verification::trust::{AnchorChain, TrustAnchorRegistry};
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
 use sha2::{Digest, Sha256};
@@ -17,8 +18,21 @@ const PROOF_DIGEST_DOMAIN: &[u8] = b"CONXIAN-NEXUS-CANONICAL-BITVM-PROOF-DIGEST-
 pub const BACKEND_IDENTITY: &str = "arkworks-groth16-bn254";
 pub const BACKEND_VERSION: &str = "0.6.0";
 
+/// The Bitcoin tip this node trusts, including the block hash at that height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrustedBitcoinTip {
+    pub height: u64,
+    pub block_hash: [u8; 32],
+}
+
 pub trait TrustedBitcoinHeightProvider: Send + Sync {
     fn current_height(&self) -> BoxFuture<'_, Result<u64, TrustedHeightError>>;
+
+    /// The trusted tip with its block hash. Sources that cannot supply a hash
+    /// return `Unavailable`, and canonical verification fails closed.
+    fn trusted_tip(&self) -> BoxFuture<'_, Result<TrustedBitcoinTip, TrustedHeightError>> {
+        Box::pin(async { Err(TrustedHeightError::Unavailable) })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -84,6 +98,86 @@ impl TrustedBitcoinHeightProvider for StacksBitcoinHeightProvider {
     }
 }
 
+/// Reads the tip from a Bitcoin Core JSON-RPC node (`getblockchaininfo`).
+pub struct BitcoinRpcTipProvider {
+    url: String,
+    authorization: Option<String>,
+    client: reqwest::Client,
+}
+
+impl BitcoinRpcTipProvider {
+    pub fn new(url: String, user: Option<String>, password: Option<String>) -> Self {
+        let authorization = match (user, password) {
+            (Some(user), Some(password)) => {
+                use base64::Engine;
+                Some(format!(
+                    "Basic {}",
+                    base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"))
+                ))
+            }
+            _ => None,
+        };
+        Self {
+            url,
+            authorization,
+            client: reqwest::Client::new(),
+        }
+    }
+}
+
+impl TrustedBitcoinHeightProvider for BitcoinRpcTipProvider {
+    fn current_height(&self) -> BoxFuture<'_, Result<u64, TrustedHeightError>> {
+        Box::pin(async move { self.trusted_tip().await.map(|tip| tip.height) })
+    }
+
+    fn trusted_tip(&self) -> BoxFuture<'_, Result<TrustedBitcoinTip, TrustedHeightError>> {
+        Box::pin(async move {
+            let mut request = self
+                .client
+                .post(&self.url)
+                .timeout(std::time::Duration::from_secs(10))
+                .json(&serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": "nexus-tip",
+                    "method": "getblockchaininfo",
+                    "params": [],
+                }));
+            if let Some(authorization) = &self.authorization {
+                request = request.header("Authorization", authorization);
+            }
+            let response = request
+                .send()
+                .await
+                .map_err(|_| TrustedHeightError::Unavailable)?;
+            if !response.status().is_success() {
+                return Err(TrustedHeightError::Unavailable);
+            }
+            let body: serde_json::Value = response
+                .json()
+                .await
+                .map_err(|_| TrustedHeightError::Unavailable)?;
+            if body.get("error").is_some_and(|error| !error.is_null()) {
+                return Err(TrustedHeightError::Unavailable);
+            }
+            let result = body.get("result").ok_or(TrustedHeightError::Unavailable)?;
+            let height = result
+                .get("blocks")
+                .and_then(|value| value.as_u64())
+                .ok_or(TrustedHeightError::Unavailable)?;
+            let hash_hex = result
+                .get("bestblockhash")
+                .and_then(|value| value.as_str())
+                .ok_or(TrustedHeightError::Unavailable)?;
+            let bytes = hex::decode(hash_hex).map_err(|_| TrustedHeightError::Invalid)?;
+            let block_hash: [u8; 32] = bytes.try_into().map_err(|_| TrustedHeightError::Invalid)?;
+            if height == 0 || block_hash == [0; 32] {
+                return Err(TrustedHeightError::Invalid);
+            }
+            Ok(TrustedBitcoinTip { height, block_hash })
+        })
+    }
+}
+
 pub trait CanonicalBitvmReceiptStore: Send + Sync {
     fn persist_immutable(
         &self,
@@ -142,6 +236,7 @@ pub struct CanonicalBitvmService {
     expected_network: BitcoinNetwork,
     height_provider: Arc<dyn TrustedBitcoinHeightProvider>,
     receipt_store: Arc<dyn CanonicalBitvmReceiptStore>,
+    trust_anchors: Option<Arc<TrustAnchorRegistry>>,
 }
 
 impl CanonicalBitvmService {
@@ -156,7 +251,15 @@ impl CanonicalBitvmService {
             expected_network,
             height_provider,
             receipt_store,
+            trust_anchors: None,
         }
+    }
+
+    /// Accept historical Bitcoin block hashes from the operator's anchors when
+    /// the envelope is not anchored at the current tip.
+    pub fn with_trust_anchors(mut self, anchors: Arc<TrustAnchorRegistry>) -> Self {
+        self.trust_anchors = Some(anchors);
+        self
     }
 
     pub async fn verify_and_persist(
@@ -170,13 +273,36 @@ impl CanonicalBitvmService {
                 found: envelope.block_context.network,
             });
         }
-        let current_height = self.height_provider.current_height().await?;
-        if current_height == 0 {
+        let tip = self.height_provider.trusted_tip().await?;
+        if tip.height == 0 {
             return Err(CanonicalBitvmServiceError::TrustedHeight(
                 TrustedHeightError::Invalid,
             ));
         }
-        let verified = self.verifier.verify(transition, envelope, current_height)?;
+        let anchor_height = envelope.block_context.block_height;
+        if anchor_height == tip.height {
+            if envelope.block_context.block_hash != tip.block_hash {
+                return Err(CanonicalBitvmServiceError::BlockHashMismatch {
+                    height: anchor_height,
+                });
+            }
+        } else {
+            let anchored = self.trust_anchors.as_ref().is_some_and(|anchors| {
+                anchors
+                    .require_root(
+                        AnchorChain::Bitcoin,
+                        anchor_height,
+                        &hex::encode(envelope.block_context.block_hash),
+                    )
+                    .is_ok()
+            });
+            if !anchored {
+                return Err(CanonicalBitvmServiceError::BlockHashUnanchored {
+                    height: anchor_height,
+                });
+            }
+        }
+        let verified = self.verifier.verify(transition, envelope, tip.height)?;
         let proof_digest = proof_digest(&envelope.proof);
         let receipt_id = receipt_id(verified.statement_hash, proof_digest);
         let record = CanonicalBitvmAuditRecord {
@@ -218,6 +344,10 @@ pub enum CanonicalBitvmServiceError {
         expected: BitcoinNetwork,
         found: BitcoinNetwork,
     },
+    #[error("Bitcoin block hash at height {height} does not match the trusted tip")]
+    BlockHashMismatch { height: u64 },
+    #[error("no trusted Bitcoin block hash is available for height {height}")]
+    BlockHashUnanchored { height: u64 },
     #[error(transparent)]
     TrustedHeight(#[from] TrustedHeightError),
     #[error(transparent)]
