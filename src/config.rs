@@ -122,6 +122,11 @@ pub struct Config {
     pub grpc_port: u16,
     pub stacks_node_rpc_url: String,
     pub stacks_node_ws_url: String,
+    /// Bitcoin Core JSON-RPC endpoint; without it canonical BitVM verification
+    /// has no trusted block hash and stays disabled.
+    pub bitcoin_rpc_url: Option<String>,
+    pub bitcoin_rpc_user: Option<String>,
+    pub bitcoin_rpc_password: Option<String>,
     pub gateway_url: Option<String>,
     pub experimental_apis_enabled: bool,
     pub nostr_secret_key: Option<String>,
@@ -159,6 +164,12 @@ impl fmt::Debug for Config {
             .field("grpc_port", &self.grpc_port)
             .field("stacks_node_rpc_url", &self.stacks_node_rpc_url)
             .field("stacks_node_ws_url", &self.stacks_node_ws_url)
+            .field("bitcoin_rpc_url", &self.bitcoin_rpc_url)
+            .field("bitcoin_rpc_user", &self.bitcoin_rpc_user)
+            .field(
+                "bitcoin_rpc_password",
+                &self.bitcoin_rpc_password.as_ref().map(|_| "<redacted>"),
+            )
             .field("gateway_url", &self.gateway_url)
             .field("experimental_apis_enabled", &self.experimental_apis_enabled)
             .field("oracle_enabled", &self.oracle_enabled)
@@ -210,6 +221,9 @@ impl Config {
             grpc_port: 50051,
             stacks_node_rpc_url: DEFAULT_STACKS_NODE_RPC_URL.to_string(),
             stacks_node_ws_url: "wss://api.mainnet.hiro.so/extended/v1/ws".to_string(),
+            bitcoin_rpc_url: None,
+            bitcoin_rpc_user: None,
+            bitcoin_rpc_password: None,
             gateway_url: None,
             experimental_apis_enabled: true,
             nostr_secret_key: None,
@@ -304,6 +318,16 @@ impl Config {
             Err(env::VarError::NotPresent) => DEFAULT_STACKS_NODE_RPC_URL.to_string(),
             Err(env::VarError::NotUnicode(_)) => DEFAULT_STACKS_NODE_RPC_URL.to_string(),
         };
+
+        let optional_env = |key: &str| {
+            env::var(key)
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        };
+        let bitcoin_rpc_url = optional_env("BITCOIN_RPC_URL");
+        let bitcoin_rpc_user = optional_env("BITCOIN_RPC_USER");
+        let bitcoin_rpc_password = optional_env("BITCOIN_RPC_PASSWORD");
 
         let experimental_apis_enabled = env_flag(ENV_EXPERIMENTAL_APIS);
         let stacks_node_ws_url = env::var("STACKS_NODE_WS_URL")
@@ -427,6 +451,9 @@ impl Config {
                 .context("Invalid GRPC_PORT")?,
             stacks_node_rpc_url,
             stacks_node_ws_url,
+            bitcoin_rpc_url,
+            bitcoin_rpc_user,
+            bitcoin_rpc_password,
             gateway_url: env::var("GATEWAY_URL")
                 .ok()
                 .map(|s| s.trim().to_string())

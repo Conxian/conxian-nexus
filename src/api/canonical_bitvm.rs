@@ -153,6 +153,16 @@ fn map_service_error(error: CanonicalBitvmServiceError) -> Response {
             "network_mismatch",
             "proof network does not match the configured network",
         ),
+        CanonicalBitvmServiceError::BlockHashMismatch { .. } => api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "anchor_block_hash_mismatch",
+            "envelope anchor block hash does not match the trusted Bitcoin tip",
+        ),
+        CanonicalBitvmServiceError::BlockHashUnanchored { .. } => api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "anchor_block_hash_unanchored",
+            "envelope anchor block hash is not anchored by this node",
+        ),
         CanonicalBitvmServiceError::TrustedHeight(TrustedHeightError::Unavailable) => api_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "trusted_height_unavailable",
