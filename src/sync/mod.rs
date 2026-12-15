@@ -65,7 +65,11 @@ impl NexusSync {
         rpc_url: String,
         ws_url: String,
     ) -> Self {
-        let ingestor = chain_ingest::ChainIngestor::new(storage.clone(), rpc_url.clone());
+        let ingestor = chain_ingest::ChainIngestor::new(
+            storage.clone(),
+            state_tracker.clone(),
+            rpc_url.clone(),
+        );
         Self {
             storage,
             state_tracker,
@@ -84,6 +88,12 @@ impl NexusSync {
         match self.ingestor.ingest_tip().await {
             Ok(count) => tracing::info!(blocks = count, "Initial chain catch-up complete"),
             Err(error) => tracing::warn!("Initial chain catch-up deferred: {error}"),
+        }
+        // Restore the state commitment from persisted observations so a restart
+        // never serves the genesis root while reporting a processed height.
+        match self.ingestor.refresh_state().await {
+            Ok(leaves) => tracing::info!(leaves, "Nexus state seeded from committed burn blocks"),
+            Err(error) => tracing::warn!("Nexus state seeding deferred: {error}"),
         }
         Ok(())
     }

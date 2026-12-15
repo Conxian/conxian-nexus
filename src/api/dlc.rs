@@ -189,7 +189,12 @@ pub async fn create_dlc_bond_handler(
 }
 
 /// [NEXUS-DLC-02] Verifies DLC Contract Execution Transaction (CET) outcome and Oracle attestation.
+fn normalize_oracle_key(key: &str) -> String {
+    key.trim().trim_start_matches("0x").to_ascii_lowercase()
+}
+
 pub async fn verify_dlc_cet_outcome_handler(
+    State(state): State<AppState>,
     Json(payload): Json<DlcCetOutcomeRequest>,
 ) -> impl IntoResponse {
     if payload.dlc_contract_id.trim().is_empty()
@@ -203,6 +208,42 @@ pub async fn verify_dlc_cet_outcome_handler(
                 dlc_contract_id: payload.dlc_contract_id,
                 verified: false,
                 cet_status: "Rejected".to_string(),
+                payout_sbtc_investor: 0,
+                payout_sbtc_issuer: 0,
+            }),
+        )
+            .into_response();
+    }
+
+    // The attestation key must be one this node already trusts. Accepting the
+    // caller's key would let anyone sign any outcome.
+    if state.config.dlc_oracle_pubkeys.is_empty() {
+        tracing::warn!("DLC CET verification rejected: DLC_ORACLE_PUBKEYS is not configured");
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(DlcCetOutcomeResponse {
+                dlc_contract_id: payload.dlc_contract_id,
+                verified: false,
+                cet_status: "OracleNotConfigured".to_string(),
+                payout_sbtc_investor: 0,
+                payout_sbtc_issuer: 0,
+            }),
+        )
+            .into_response();
+    }
+    let presented = normalize_oracle_key(&payload.oracle_pubkey);
+    if !state
+        .config
+        .dlc_oracle_pubkeys
+        .iter()
+        .any(|key| normalize_oracle_key(key) == presented)
+    {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(DlcCetOutcomeResponse {
+                dlc_contract_id: payload.dlc_contract_id,
+                verified: false,
+                cet_status: "UntrustedOracle".to_string(),
                 payout_sbtc_investor: 0,
                 payout_sbtc_issuer: 0,
             }),
@@ -368,6 +409,125 @@ mod tests {
         assert_eq!(result, Err("boom".to_string()));
     }
 
+    fn app_state_with(config: crate::config::Config) -> AppState {
+        AppState {
+            storage: crate::storage::Storage::for_tests(),
+            nexus_state: std::sync::Arc::new(crate::state::NexusState::new()),
+            executor: std::sync::Arc::new(crate::executor::NexusExecutor::new(
+                crate::storage::Storage::for_tests(),
+                crate::executor::rgb::RGBRolloutMode::Disabled,
+                std::collections::HashSet::new(),
+            )),
+            oracle: None,
+            tableland: std::sync::Arc::new(crate::storage::tableland::TablelandAdapter::new(
+                crate::storage::Storage::for_tests(),
+                "test".to_string(),
+            )),
+            kwil: None,
+            nostr: None,
+            gateway_url: None,
+            http_client: reqwest::Client::new(),
+            config: std::sync::Arc::new(config),
+        }
+    }
+
+    fn cet_config(keys: Vec<String>) -> crate::config::Config {
+        let mut config = crate::config::Config::default_test();
+        config.dlc_oracle_pubkeys = keys;
+        config
+    }
+
+    fn oracle_fixture() -> (SigningKey, String) {
+        let signing_key = SigningKey::from_bytes(&[0x07u8; 32].into()).unwrap();
+        let pubkey_hex = hex::encode(signing_key.verifying_key().to_bytes());
+        (signing_key, pubkey_hex)
+    }
+
+    fn signed_cet_body(signing_key: &SigningKey, pubkey_hex: &str) -> String {
+        let msg = "dlc_cet_outcome:dlc_1:100";
+        let digest: [u8; 32] = Sha256::digest(msg.as_bytes()).into();
+        let signature = signing_key.sign_raw(&digest, &[0x02u8; 32]).unwrap();
+        format!(
+            r#"{{"dlc_contract_id":"dlc_1","oracle_pubkey":"{}","attestation_signature":"{}","outcome_value":100,"total_principal_sbtc":1000}}"#,
+            pubkey_hex,
+            hex::encode(signature.to_bytes())
+        )
+    }
+
+    async fn post_json(
+        router: Router,
+        uri: &str,
+        body: String,
+    ) -> axum::http::Response<axum::body::Body> {
+        use tower::ServiceExt;
+        router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn bond_route_rejects_unauthenticated_callers() {
+        let response = post_json(
+            dlc_routes().with_state(app_state_with(crate::config::Config::default_test())),
+            "/bond",
+            r#"{"bond_id":"b1","principal_sbtc":100,"expiry_height":100,"coupon_rate":0.05}"#
+                .to_string(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn cet_verify_rejects_an_untrusted_oracle_key() {
+        let (signing_key, pubkey_hex) = oracle_fixture();
+        let other = SigningKey::from_bytes(&[0x08u8; 32].into()).unwrap();
+        let mut config = crate::config::Config::default_test();
+        config.dlc_oracle_pubkeys = vec![hex::encode(other.verifying_key().to_bytes())];
+
+        let response = post_json(
+            dlc_routes().with_state(app_state_with(config)),
+            "/cet/verify",
+            signed_cet_body(&signing_key, &pubkey_hex),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
+    async fn cet_verify_fails_closed_without_configured_oracles() {
+        let (signing_key, pubkey_hex) = oracle_fixture();
+        let response = post_json(
+            dlc_routes().with_state(app_state_with(crate::config::Config::default_test())),
+            "/cet/verify",
+            signed_cet_body(&signing_key, &pubkey_hex),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn cet_verify_accepts_a_trusted_oracle_attestation() {
+        let (signing_key, pubkey_hex) = oracle_fixture();
+        let mut config = crate::config::Config::default_test();
+        config.dlc_oracle_pubkeys = vec![pubkey_hex.clone()];
+
+        let response = post_json(
+            dlc_routes().with_state(app_state_with(config)),
+            "/cet/verify",
+            signed_cet_body(&signing_key, &pubkey_hex),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
     #[test]
     fn test_verify_dlc_oracle_attestation_valid_signature() {
         let signing_key = SigningKey::from_bytes(&[0x07u8; 32].into()).unwrap();
@@ -518,9 +678,14 @@ mod tests {
             total_principal_sbtc: total_principal,
         };
 
-        let response = verify_dlc_cet_outcome_handler(Json(request))
-            .await
-            .into_response();
+        let response = verify_dlc_cet_outcome_handler(
+            State(app_state_with(cet_config(vec![hex::encode(
+                verifying_key.to_bytes(),
+            )]))),
+            Json(request),
+        )
+        .await
+        .into_response();
 
         assert_eq!(response.status(), StatusCode::OK);
         let body = response_json(response).await;
@@ -540,9 +705,12 @@ mod tests {
             total_principal_sbtc: 10_000,
         };
 
-        let response = verify_dlc_cet_outcome_handler(Json(request))
-            .await
-            .into_response();
+        let response = verify_dlc_cet_outcome_handler(
+            State(app_state_with(cet_config(vec![hex::encode([0x02u8; 32])]))),
+            Json(request),
+        )
+        .await
+        .into_response();
 
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let body = response_json(response).await;
@@ -560,9 +728,12 @@ mod tests {
             total_principal_sbtc: 0,
         };
 
-        let response = verify_dlc_cet_outcome_handler(Json(request))
-            .await
-            .into_response();
+        let response = verify_dlc_cet_outcome_handler(
+            State(app_state_with(cet_config(vec![hex::encode([0x02u8; 32])]))),
+            Json(request),
+        )
+        .await
+        .into_response();
 
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
