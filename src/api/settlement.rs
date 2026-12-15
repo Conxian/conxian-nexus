@@ -608,8 +608,9 @@ pub async fn settlement_trigger_handler(
                 proposal_id: "".to_string(),
                 status: "Rejected".to_string(),
                 unlock_height: 0,
-                message: "Settlement verification unavailable: no oracle configured. Trigger rejected."
-                    .to_string(),
+                message:
+                    "Settlement verification unavailable: no oracle configured. Trigger rejected."
+                        .to_string(),
                 policy_rejection: None,
             }),
         )
