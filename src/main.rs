@@ -426,7 +426,10 @@ async fn main() -> anyhow::Result<()> {
     let grpc_state = state_tracker.clone();
     let grpc_executor = executor.clone();
     let grpc_port = config.grpc_port;
-    let grpc_skip_auth = cfg!(debug_assertions); // Skip auth in debug builds only
+    // A debug build alone must not disable authentication: staging images are
+    // routinely built without --release. Opting out has to be explicit.
+    let grpc_skip_auth = cfg!(debug_assertions)
+        && std::env::var("NEXUS_GRPC_DEV_SKIP_AUTH").ok().as_deref() == Some("1");
     let grpc_handle = tokio::spawn(async move {
         if let Err(e) = api::grpc::start_grpc_server(
             grpc_storage,
