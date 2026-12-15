@@ -24,6 +24,10 @@ pub struct IBCVerificationResult {
     pub client_id: String,
     pub latest_height: u64,
     pub trust_level: String,
+    /// What this result actually establishes. `anchored_checkpoint` means the
+    /// claim matches a checkpoint this node pinned; it is not an inclusion
+    /// proof or a validator quorum.
+    pub assurance: String,
 }
 
 /// Protocol Adapter for Cosmos / IBC family.
@@ -61,6 +65,7 @@ impl CosmosAdapter {
         if !update.client_id.contains('-') || update.client_id.len() < 5 {
             return Ok(IBCVerificationResult {
                 valid: false,
+                assurance: "none".to_string(),
                 client_id: update.client_id.clone(),
                 latest_height: 0,
                 trust_level: "None (Invalid Client ID)".to_string(),
@@ -73,6 +78,7 @@ impl CosmosAdapter {
             _ => {
                 return Ok(IBCVerificationResult {
                     valid: false,
+                    assurance: "none".to_string(),
                     client_id: update.client_id.clone(),
                     latest_height: 0,
                     trust_level: "None (Header Base64 Decode Failure)".to_string(),
@@ -88,6 +94,7 @@ impl CosmosAdapter {
         if latest_height <= update.trusted_height {
             return Ok(IBCVerificationResult {
                 valid: false,
+                assurance: "none".to_string(),
                 client_id: update.client_id.clone(),
                 latest_height,
                 trust_level: "None (Header height does not advance the trusted height)".to_string(),
@@ -105,6 +112,7 @@ impl CosmosAdapter {
                 Err(error) => {
                     return Ok(IBCVerificationResult {
                         valid: false,
+                        assurance: "none".to_string(),
                         client_id: update.client_id.clone(),
                         latest_height,
                         trust_level: format!("unanchored: {error}"),
@@ -131,6 +139,7 @@ impl CosmosAdapter {
 
         Ok(IBCVerificationResult {
             valid: true,
+            assurance: "anchored_checkpoint".to_string(),
             client_id: update.client_id.clone(),
             latest_height,
             trust_level,

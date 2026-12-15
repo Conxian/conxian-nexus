@@ -124,6 +124,23 @@ startup, so a restart never serves the genesis root alongside a processed
 height. The safety heartbeat refuses to clear safety mode while the tree is
 empty, so an advertised healthy state always has a state commitment behind it.
 
+## What each adapter actually proves
+
+| Adapter | Established by a success | Not established |
+| --- | --- | --- |
+| EVM | The receipt is included at the claimed transaction index under the anchored receipts root (RLP/MPT walk, `src/executor/evm_mpt.rs`) | The anchored root itself |
+| Cosmos | The Tendermint header hash matches the anchored header at that height | Validator signatures, quorum, chain-id, trusted-state transition |
+| Aptos | The state root matches the anchored root at that ledger version | JMT inclusion of the transaction, ledger proof |
+| Sui | The checkpoint digest matches the anchored digest | Validator certificate signatures and quorum |
+
+The three checkpoint adapters answer `assurance: "anchored_checkpoint"` on
+success and `"none"` on failure. Treat that as "this node's pinned checkpoint
+agrees", not as a light-client proof: `proof_nodes` and `validator_signatures`
+are committed to in the returned hash but are not verified, so they add no
+assurance. Turning them into real verifiers needs a Tendermint light client, a
+JMT verifier and a Sui certificate verifier respectively; until then the honest
+label is what the response carries.
+
 ## Proof verifiers that carry their own trust material
 
 A verifier that reads its trust anchor out of the request proves nothing: the

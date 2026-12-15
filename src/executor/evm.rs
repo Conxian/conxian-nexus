@@ -137,31 +137,39 @@ impl EVMAdapter {
             });
         }
 
-        // Verify MPT parent-child hash linkages for multi-node proofs
-        for i in 0..decoded_nodes.len().saturating_sub(1) {
-            let child_hash = Keccak256::digest(&decoded_nodes[i + 1]);
-            // The parent node (decoded_nodes[i]) must reference the child node hash
-            let parent_bytes = &decoded_nodes[i];
-            let contains_child_ref = parent_bytes
-                .windows(32)
-                .any(|window| window == child_hash.as_slice());
-
-            if !contains_child_ref {
+        // Walk the trie path from the anchored root to the receipt. Hashing the
+        // first node only proves that node is in the trie; it says nothing about
+        // which key it holds or what value sits there.
+        let expected_root: [u8; 32] = match expected_root_bytes.as_slice().try_into() {
+            Ok(root) => root,
+            Err(_) => {
                 return Ok(EVMVerificationResult {
                     valid: false,
-                    status: format!(
-                        "MPT trie linkage broken between node {i} and node {}",
-                        i + 1
-                    ),
+                    status: "Invalid receipt root hex bytes".to_string(),
                     verified_at_height: 0,
-                });
+                })
             }
-        }
+        };
+        let receipt = match crate::executor::evm_mpt::verify_receipt_proof(
+            &expected_root,
+            proof.transaction_index,
+            &decoded_nodes,
+        ) {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                return Ok(EVMVerificationResult {
+                    valid: false,
+                    status: format!("Receipt not proven: {error}"),
+                    verified_at_height: 0,
+                })
+            }
+        };
 
         let verified_at_height = anchor.height;
         let status = format!(
-            "Receipt proof verified against anchored receipts root (height: {verified_at_height}, depth: {})",
-            decoded_nodes.len()
+            "Receipt proven at transaction index {} against anchored receipts root (height: {verified_at_height}, receipt {} bytes)",
+            proof.transaction_index,
+            receipt.len()
         );
 
         let _ = sqlx::query(
