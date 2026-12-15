@@ -362,10 +362,11 @@ pub trait DualSignatureRequest {
         // not evidence, so there is no environment in which this is allowed.
         if config.admin_public_keys.is_empty() {
             return Err((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(
-                    json!({"error": "misconfigured", "message": "ADMIN_PUBLIC_KEYS not configured."}),
-                ),
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "error": "admin_public_keys_not_configured",
+                    "error_description": "ADMIN_PUBLIC_KEYS must be set before dual approvals can be verified."
+                })),
             ));
         }
 
@@ -1083,8 +1084,9 @@ mod cryptographic_hardening_tests {
             signatures: Some(vec!["aa".to_string(), "bb".to_string()]),
             notes: None,
         };
-        let (status, _) = req.validate_dual_signature(&config).unwrap_err();
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        let (status, body) = req.validate_dual_signature(&config).unwrap_err();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["error"], "admin_public_keys_not_configured");
     }
 
     #[tokio::test]
