@@ -148,6 +148,7 @@ pub struct Config {
     pub worldid_app_id: String,
     pub worldid_api_url: String,
     pub zkml_vks: HashMap<String, String>,
+    pub zkcp_verifying_key: Option<String>,
     pub bitvm_groth16_trusted_registry: Option<BitvmGroth16TrustedRegistryConfig>,
     pub admin_api_token: Option<String>,
     pub admin_public_keys: Vec<String>,
@@ -186,6 +187,10 @@ impl fmt::Debug for Config {
             .field("worldid_app_id", &self.worldid_app_id)
             .field("worldid_api_url", &self.worldid_api_url)
             .field("zkml_vks", &"<redacted>")
+            .field(
+                "zkcp_verifying_key",
+                &self.zkcp_verifying_key.as_ref().map(|_| "<redacted>"),
+            )
             .field(
                 "bitvm_groth16_trusted_registry",
                 &self
@@ -247,6 +252,7 @@ impl Config {
             worldid_app_id: "".to_string(),
             worldid_api_url: "https://developer.worldcoin.org".to_string(),
             zkml_vks: HashMap::new(),
+            zkcp_verifying_key: None,
             bitvm_groth16_trusted_registry: None,
             admin_api_token: None,
             admin_public_keys: vec![],
@@ -428,6 +434,8 @@ impl Config {
             Err(_) => !cfg!(debug_assertions),
         };
 
+        let zkcp_verifying_key = env::var("ZKCP_VERIFYING_KEY").ok();
+
         let mut zkml_vks = HashMap::new();
         for (key, value) in env::vars() {
             if key.starts_with("ZKML_VK_B64_") {
@@ -485,6 +493,7 @@ impl Config {
             worldid_app_id,
             worldid_api_url,
             zkml_vks,
+            zkcp_verifying_key,
             bitvm_groth16_trusted_registry,
             admin_api_token,
             admin_public_keys,

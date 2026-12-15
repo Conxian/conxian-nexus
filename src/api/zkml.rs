@@ -169,7 +169,11 @@ pub async fn verify_zkml_handler(
         public_inputs: vec![commitment_bytes],
     };
 
-    match verify_groth16_statement(ZKML_CIRCUIT_ID, &zkcp_payload) {
+    match verify_groth16_statement(
+        ZKML_CIRCUIT_ID,
+        &zkcp_payload.verifying_key_bytes,
+        &zkcp_payload,
+    ) {
         Ok(true) => {
             let attestation_id = attestation_id(&payload);
             (
@@ -428,6 +432,7 @@ mod tests {
         assert_eq!(
             crate::verification::verify_groth16_statement(
                 crate::verification::ZKML_CIRCUIT_ID,
+                &zkcp_payload.verifying_key_bytes,
                 &zkcp_payload
             ),
             Err(crate::verification::ZkcpError::CircuitMismatch {

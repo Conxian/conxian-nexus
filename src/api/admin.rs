@@ -358,17 +358,15 @@ pub trait DualSignatureRequest {
             ));
         }
 
+        // No key material means no approver can be verified. A debug build is
+        // not evidence, so there is no environment in which this is allowed.
         if config.admin_public_keys.is_empty() {
-            if cfg!(debug_assertions) {
-                return Ok(());
-            } else {
-                return Err((
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(
-                        json!({"error": "misconfigured", "message": "ADMIN_PUBLIC_KEYS not configured."}),
-                    ),
-                ));
-            }
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(
+                    json!({"error": "misconfigured", "message": "ADMIN_PUBLIC_KEYS not configured."}),
+                ),
+            ));
         }
 
         // Count distinct trusted keys, not distinct signatures: one admin key
@@ -419,9 +417,25 @@ pub trait DualSignatureRequest {
     }
 }
 
+/// Length-prefixed canonical encoding for signed administrative commands.
+///
+/// Joining fields with a separator is ambiguous: `("a:b", "c")` and
+/// `("a", "b:c")` produce identical bytes, so a signature over one command
+/// would authorize the other. Each field is prefixed with its byte length.
+pub fn canonical_message(purpose: &str, fields: &[&str]) -> String {
+    let mut message = format!("{purpose}|v2");
+    for field in fields {
+        message.push('|');
+        message.push_str(&field.len().to_string());
+        message.push(':');
+        message.push_str(field);
+    }
+    message
+}
+
 impl DualSignatureRequest for ReleaseApprovalRequest {
     fn approval_message(&self) -> String {
-        format!("approve_release:{}:{}", self.artifact_id, self.requested_by)
+        canonical_message("approve_release", &[&self.artifact_id, &self.requested_by])
     }
     fn second_approver(&self) -> &Option<String> {
         &self.second_approver
@@ -433,9 +447,9 @@ impl DualSignatureRequest for ReleaseApprovalRequest {
 
 impl DualSignatureRequest for ReleaseDecisionRequest {
     fn approval_message(&self) -> String {
-        format!(
-            "release_decision:{}:{}:{}",
-            self.artifact_id, self.decision, self.actor_id
+        canonical_message(
+            "release_decision",
+            &[&self.artifact_id, &self.decision, &self.actor_id],
         )
     }
     fn second_approver(&self) -> &Option<String> {
@@ -448,9 +462,9 @@ impl DualSignatureRequest for ReleaseDecisionRequest {
 
 impl DualSignatureRequest for GovernanceDecisionRequest {
     fn approval_message(&self) -> String {
-        format!(
-            "governance_decision:{}:{}:{}",
-            self.action_id, self.decision, self.actor_id
+        canonical_message(
+            "governance_decision",
+            &[&self.action_id, &self.decision, &self.actor_id],
         )
     }
     fn second_approver(&self) -> &Option<String> {
@@ -463,10 +477,9 @@ impl DualSignatureRequest for GovernanceDecisionRequest {
 
 impl DualSignatureRequest for AdminLoginRequest {
     fn approval_message(&self) -> String {
-        format!(
-            "admin_login:{}:{}",
-            self.session_name,
-            self.challenge.as_deref().unwrap_or("")
+        canonical_message(
+            "admin_login",
+            &[&self.session_name, self.challenge.as_deref().unwrap_or("")],
         )
     }
     fn second_approver(&self) -> &Option<String> {
@@ -947,18 +960,45 @@ async fn get_promotion_evidence(
 ) -> Result<Json<Value>, Response> {
     authorize_for_scope(&state, &headers, "api.read")?;
 
-    // Build the canonical post-deployment verification result from Core's
-    // shared artifact schema. Promotion evidence is a release verification
-    // outcome, so it reuses the deployment-verification contract rather than a
-    // Nexus-local ad hoc shape.
+    // Promotion evidence is the recorded workflow outcome, not a constant.
+    // Returning `Pass` for any identifier let a read credential mint proof of
+    // a promotion that never happened.
+    let store = WorkflowStore::new(state.storage.pg_pool.clone());
+    let entity = match store.entity("release", &release).await {
+        Ok(Some(entity)) => entity,
+        Ok(None) => {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(json!({
+                    "error": "no_promotion_evidence",
+                    "message": format!("No recorded release workflow exists for {release}."),
+                })),
+            )
+                .into_response())
+        }
+        Err(error) => return Err(workflow_error(error)),
+    };
+
+    let outcome = match entity.status.as_str() {
+        "approved" => VerificationOutcome::Pass,
+        "rejected" => VerificationOutcome::Fail,
+        _ => VerificationOutcome::Pending,
+    };
+
     let mut verification = VerificationResult::new(&format!("promotion_{release}"), &release);
-    verification.outcome = VerificationOutcome::Pass;
-    verification.add_evidence("nexus-promotion", "git_tag_attestation", None);
+    verification.outcome = outcome.clone();
+    verification.add_evidence(
+        "nexus-workflow",
+        &format!("admin_workflow_entities:{}", entity.status),
+        Some(entity.updated_at.to_rfc3339()),
+    );
 
     Ok(Json(json!({
         "release": release,
-        "evidence_type": "git_tag_attestation",
-        "verified": true,
+        "evidence_type": "release_workflow_record",
+        "status": entity.status,
+        "recorded_at": entity.updated_at,
+        "verified": matches!(outcome, VerificationOutcome::Pass),
         "deployment_verification": verification,
     })))
 }
@@ -1012,6 +1052,40 @@ mod cryptographic_hardening_tests {
     use super::*;
     use hex;
     use k256::ecdsa::{signature::Signer, Signature, SigningKey};
+
+    #[test]
+    fn canonical_message_is_unambiguous_across_field_boundaries() {
+        // "a:b" + "c" and "a" + "b:c" must not sign the same bytes.
+        assert_ne!(
+            canonical_message("approve_release", &["a:b", "c"]),
+            canonical_message("approve_release", &["a", "b:c"])
+        );
+        assert_ne!(
+            canonical_message("approve_release", &["ab", "c"]),
+            canonical_message("approve_release", &["a", "bc"])
+        );
+        assert_ne!(
+            canonical_message("approve_release", &["a"]),
+            canonical_message("release_decision", &["a"])
+        );
+    }
+
+    #[test]
+    fn missing_admin_keys_never_authorize_dual_signature_operations() {
+        // A debug build is not evidence: without configured keys nothing can be
+        // verified, so the request must fail even in test builds.
+        let mut config = crate::config::Config::default_test();
+        config.admin_public_keys = vec![];
+        let req = ReleaseApprovalRequest {
+            artifact_id: "art_123".to_string(),
+            requested_by: "alice".to_string(),
+            second_approver: Some("bob".to_string()),
+            signatures: Some(vec!["aa".to_string(), "bb".to_string()]),
+            notes: None,
+        };
+        let (status, _) = req.validate_dual_signature(&config).unwrap_err();
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    }
 
     #[tokio::test]
     async fn test_dual_signature_rejection_of_identical_signatures() {
