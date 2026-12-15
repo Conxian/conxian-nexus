@@ -184,7 +184,9 @@ async fn test_x402_v2_settlement_verification_endpoint() {
     use k256::schnorr::SigningKey;
     use sha2::{Digest, Sha256};
 
-    let config = Arc::new(Config::default_test());
+    let mut config = Config::default_test();
+    config.x402_token_key = Some("settlement-test-token-key".to_string());
+    let config = Arc::new(config);
     let storage = Arc::new(Storage::from_config_lazy(&config).unwrap());
     let nexus_state = Arc::new(NexusState::new());
     let executor = Arc::new(NexusExecutor::new(
