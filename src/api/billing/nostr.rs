@@ -5,13 +5,20 @@
 use crate::storage::Storage;
 use anyhow::{anyhow, Context};
 use futures_util::StreamExt;
+use hmac::{Hmac, KeyInit, Mac};
 use nostr_sdk::prelude::*;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
+
+type HmacSha256 = Hmac<Sha256>;
 
 const TELEMETRY_EVENT_KIND: u16 = 26001;
 const HEALTH_EVENT_KIND: u16 = 26002;
 const MAX_EVENT_AGE_SECONDS: u64 = 3600;
+const TELEMETRY_SCHEMA_V2: &str = "nexus_telemetry_v2";
+const TENANT_REF_DOMAIN: &str = "conxian-nexus:telemetry-tenant:v1:";
 
 #[derive(Debug, PartialEq)]
 enum BridgeAction {
@@ -36,13 +43,57 @@ fn is_event_fresh(created_at: Timestamp, now: u64) -> bool {
     created_at.as_secs().saturating_add(MAX_EVENT_AGE_SECONDS) >= now
 }
 
-fn parse_api_key_from_content(content: &str) -> anyhow::Result<String> {
-    let payload: serde_json::Value = serde_json::from_str(content)?;
-    let api_key = payload
-        .get("api_key")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| anyhow!("Missing api_key in Nostr event"))?;
-    Ok(api_key.to_string())
+/// Stable, one-way tenant reference published in place of the API key.
+///
+/// Relays are world-readable and events are permanently replicated, so the raw
+/// credential must never leave the server. The collector resolves this
+/// reference back to a key through the server-side `apikey_ref:<ref>` index.
+pub fn tenant_ref_for_api_key(api_key: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(TENANT_REF_DOMAIN.as_bytes());
+    hasher.update(api_key.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TelemetryEventPayload {
+    pub schema: String,
+    pub tenant_ref: String,
+    pub signature_hash: String,
+    pub timestamp: i64,
+    pub hmac: String,
+}
+
+fn parse_telemetry_payload(content: &str) -> anyhow::Result<TelemetryEventPayload> {
+    let payload: TelemetryEventPayload = serde_json::from_str(content)?;
+    if payload.schema != TELEMETRY_SCHEMA_V2 {
+        return Err(anyhow!(
+            "Unsupported telemetry schema (raw-key v1 events are rejected): {}",
+            payload.schema
+        ));
+    }
+    if payload.tenant_ref.len() != 64 || !payload.tenant_ref.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(anyhow!("Malformed tenant_ref in telemetry event"));
+    }
+    Ok(payload)
+}
+
+/// Verify that the event was produced by a holder of the tenant's API secret.
+fn verify_telemetry_hmac(
+    secret: &str,
+    signature_hash: &str,
+    timestamp: i64,
+    hmac_hex: &str,
+) -> bool {
+    let Ok(received) = hex::decode(hmac_hex) else {
+        return false;
+    };
+    let Ok(mut mac) = HmacSha256::new_from_slice(secret.as_bytes()) else {
+        return false;
+    };
+    mac.update(format!("{}:{}", signature_hash, timestamp).as_bytes());
+    mac.verify_slice(&received).is_ok()
 }
 
 fn dedup_key_for_event(event_id: &str) -> String {
@@ -91,18 +142,21 @@ impl NostrTelemetry {
         api_key: &str,
         signature_hash: &str,
         timestamp: i64,
+        hmac: &str,
     ) -> anyhow::Result<EventId> {
-        let content = json!({
-            "api_key": api_key,
-            "signature_hash": signature_hash,
-            "timestamp": timestamp,
-            "kind": "nexus_telemetry_v1"
-        })
-        .to_string();
+        let content = TelemetryEventPayload {
+            schema: TELEMETRY_SCHEMA_V2.to_string(),
+            tenant_ref: tenant_ref_for_api_key(api_key),
+            signature_hash: signature_hash.to_string(),
+            timestamp,
+            hmac: hmac.to_string(),
+        };
+        let body = serde_json::to_string(&content)
+            .context("Failed to serialise Nostr telemetry payload")?;
 
         // Updated for nostr-sdk v0.45: EventBuilder::new takes kind and content;
         // sign explicitly with `finalize`, then send the signed event.
-        let builder = EventBuilder::new(telemetry_event_kind(), content);
+        let builder = EventBuilder::new(telemetry_event_kind(), body);
         let event = builder.finalize(&self.keys)?;
         let event_id = event.id;
         self.client.send_event(&event).await?;
@@ -201,12 +255,13 @@ impl NostrCollector {
             return Ok(());
         }
 
-        let api_key = parse_api_key_from_content(&event.content)?;
+        let payload = parse_telemetry_payload(&event.content)?;
+        let tenant_ref = payload.tenant_ref.clone();
 
         tracing::debug!(
-            "Nostr Collector: processing event {} from api_key: {}",
+            "Nostr Collector: processing event {} for tenant {}",
             event_id,
-            api_key
+            tenant_ref
         );
 
         let mut conn = self
@@ -214,6 +269,37 @@ impl NostrCollector {
             .redis_client
             .get_multiplexed_async_connection()
             .await?;
+
+        // Resolve the published tenant reference back to a key server-side.
+        let api_key: Option<String> = redis::cmd("GET")
+            .arg(format!("apikey_ref:{}", tenant_ref))
+            .query_async(&mut conn)
+            .await?;
+        let Some(api_key) = api_key else {
+            return Err(anyhow!(
+                "Unknown tenant_ref in Nostr telemetry: {}",
+                tenant_ref
+            ));
+        };
+
+        // Only the holder of the API secret can produce a valid HMAC, so a
+        // public relay cannot inject usage for a tenant it does not control.
+        let secret: Option<String> = redis::cmd("HGET")
+            .arg(format!("apikey:{}", api_key))
+            .arg("secret")
+            .query_async(&mut conn)
+            .await?;
+        let Some(secret) = secret else {
+            return Err(anyhow!("Missing secret for tenant {}", tenant_ref));
+        };
+        if !verify_telemetry_hmac(
+            &secret,
+            &payload.signature_hash,
+            payload.timestamp,
+            &payload.hmac,
+        ) {
+            return Err(anyhow!("Invalid telemetry HMAC for tenant {}", tenant_ref));
+        }
 
         // 2. Deduplication check using Redis
         let dedup_key = dedup_key_for_event(&event_id);
@@ -243,7 +329,10 @@ impl NostrCollector {
             BridgeAction::Bridge => {}
             BridgeAction::IgnoreDuplicate => unreachable!("is_new is true in this branch"),
             BridgeAction::RejectInvalidApiKey => {
-                return Err(anyhow!("Invalid API Key in Nostr telemetry: {}", api_key));
+                return Err(anyhow!(
+                    "Invalid tenant reference in Nostr telemetry: {}",
+                    tenant_ref
+                ));
             }
         }
 
@@ -257,8 +346,8 @@ impl NostrCollector {
             .unwrap_or(0);
 
         tracing::info!(
-            "Nostr Collector: Successfully bridged telemetry for {} (Event: {})",
-            api_key,
+            "Nostr Collector: Successfully bridged telemetry for tenant {} (Event: {})",
+            tenant_ref,
             event_id
         );
         Ok(())
@@ -290,23 +379,118 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_api_key_from_content_accepts_valid_payload() {
-        let content = r#"{"api_key":"cxl_valid","signature_hash":"abc"}"#;
-        let api_key = parse_api_key_from_content(content).expect("payload should parse");
-        assert_eq!(api_key, "cxl_valid");
+    fn test_parse_telemetry_payload_accepts_v2() {
+        let api_key = "cxl_secret_value";
+        let payload = TelemetryEventPayload {
+            schema: TELEMETRY_SCHEMA_V2.to_string(),
+            tenant_ref: tenant_ref_for_api_key(api_key),
+            signature_hash: "abc".to_string(),
+            timestamp: 1_700_000_000,
+            hmac: "deadbeef".to_string(),
+        };
+        let content = serde_json::to_string(&payload).expect("payload serialises");
+        let parsed = parse_telemetry_payload(&content).expect("v2 payload should parse");
+        assert_eq!(parsed, payload);
     }
 
     #[test]
-    fn test_parse_api_key_from_content_rejects_missing_key() {
-        let content = r#"{"signature_hash":"abc"}"#;
-        let err = parse_api_key_from_content(content).expect_err("missing api_key should error");
-        assert!(err.to_string().contains("Missing api_key"));
+    fn test_published_payload_never_contains_the_api_key() {
+        let api_key = "cxl_live_credential_must_not_leak";
+        let payload = TelemetryEventPayload {
+            schema: TELEMETRY_SCHEMA_V2.to_string(),
+            tenant_ref: tenant_ref_for_api_key(api_key),
+            signature_hash: "abc".to_string(),
+            timestamp: 1_700_000_000,
+            hmac: "deadbeef".to_string(),
+        };
+        let content = serde_json::to_string(&payload).expect("payload serialises");
+        assert!(
+            !content.contains(api_key),
+            "raw API key must never be published"
+        );
+        assert!(
+            !content.contains("api_key"),
+            "the field name must not imply a credential"
+        );
+        assert!(content.contains(&tenant_ref_for_api_key(api_key)));
     }
 
     #[test]
-    fn test_parse_api_key_from_content_rejects_invalid_json() {
-        let err = parse_api_key_from_content("{not-json}").expect_err("invalid JSON should error");
+    fn test_tenant_ref_is_deterministic_and_distinct() {
+        let a = tenant_ref_for_api_key("cxl_a");
+        let b = tenant_ref_for_api_key("cxl_b");
+        assert_eq!(a, tenant_ref_for_api_key("cxl_a"));
+        assert_ne!(a, b);
+        assert_eq!(a.len(), 64);
+        assert!(a.bytes().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn test_parse_telemetry_payload_rejects_legacy_raw_key_event() {
+        let content = r#"{"api_key":"cxl_valid","signature_hash":"abc","timestamp":1,"hmac":"00"}"#;
+        let err = parse_telemetry_payload(content).expect_err("v1 payload must be rejected");
+        assert!(
+            err.to_string().to_lowercase().contains("schema")
+                || err.to_string().contains("missing field")
+        );
+    }
+
+    #[test]
+    fn test_parse_telemetry_payload_rejects_malformed_tenant_ref() {
+        let content = format!(
+            r#"{{"schema":"{}","tenant_ref":"not-hex","signature_hash":"abc","timestamp":1,"hmac":"00"}}"#,
+            TELEMETRY_SCHEMA_V2
+        );
+        let err = parse_telemetry_payload(&content).expect_err("bad tenant_ref must error");
+        assert!(err.to_string().contains("tenant_ref"));
+    }
+
+    #[test]
+    fn test_parse_telemetry_payload_rejects_invalid_json() {
+        let err = parse_telemetry_payload("{not-json}").expect_err("invalid JSON should error");
         assert!(!err.to_string().is_empty());
+    }
+
+    #[test]
+    fn test_verify_telemetry_hmac_accepts_matching_signature() {
+        let secret = "secret123";
+        let signature_hash = "abc123";
+        let timestamp = 1_700_000_000;
+        let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(format!("{}:{}", signature_hash, timestamp).as_bytes());
+        let hmac_hex = hex::encode(mac.finalize().into_bytes());
+        assert!(verify_telemetry_hmac(
+            secret,
+            signature_hash,
+            timestamp,
+            &hmac_hex
+        ));
+    }
+
+    #[test]
+    fn test_verify_telemetry_hmac_rejects_tampering() {
+        let secret = "secret123";
+        let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(b"abc123:1700000000");
+        let hmac_hex = hex::encode(mac.finalize().into_bytes());
+        assert!(!verify_telemetry_hmac(
+            secret,
+            "tampered",
+            1_700_000_000,
+            &hmac_hex
+        ));
+        assert!(!verify_telemetry_hmac(
+            secret,
+            "abc123",
+            1_700_000_001,
+            &hmac_hex
+        ));
+        assert!(!verify_telemetry_hmac(
+            secret,
+            "abc123",
+            1_700_000_000,
+            "zz"
+        ));
     }
 
     #[test]
