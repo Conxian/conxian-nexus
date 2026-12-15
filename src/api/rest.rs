@@ -1,6 +1,8 @@
 use crate::api::analytics::analytics_routes;
+use crate::api::auth::{require_tier, TierGuard};
 use crate::api::billing::billing_routes;
 use crate::api::billing::nostr::NostrTelemetry;
+use crate::api::billing::SubscriptionTier;
 use crate::api::canonical_bitvm::{canonical_bitvm_routes, legacy_bitvm_unavailable};
 use crate::api::dlc::dlc_routes;
 use crate::api::erp::erp_routes;
@@ -192,6 +194,16 @@ pub fn app_router(
     // Security: Compression for responses (gzip)
     let compression = tower_http::compression::CompressionLayer::new();
 
+    // Paid features: DLC is Pro+, ZKML and canonical BitVM are Enterprise-only.
+    // The guard rejects unauthenticated or under-entitled callers before the
+    // handler parses the body (code-scanning alert #66).
+    let dlc_guard = TierGuard {
+        required: SubscriptionTier::Pro,
+    };
+    let enterprise_guard = TierGuard {
+        required: SubscriptionTier::Enterprise,
+    };
+
     Router::new()
         .route("/health", get(health_handler))
         .route("/live", get(health_check))
@@ -207,14 +219,26 @@ pub fn app_router(
         .route("/v1/mmr-proof", get(get_mmr_proof))
         .nest("/v1/analytics", analytics_routes())
         .nest("/v1/billing", billing_routes())
-        .nest("/v1/zkml", zkml_routes())
+        .nest(
+            "/v1/zkml",
+            zkml_routes().layer(axum::middleware::from_fn_with_state(
+                (state.clone(), enterprise_guard),
+                require_tier,
+            )),
+        )
         .nest("/admin/v1", crate::api::admin::admin_routes(state.clone()))
         .nest("/v1/settlement", settlement_routes())
         .nest("/v1/identity", identity_routes())
-        .nest("/v1/dlc", dlc_routes())
+        .nest(
+            "/v1/dlc",
+            dlc_routes().layer(axum::middleware::from_fn_with_state(
+                (state.clone(), dlc_guard),
+                require_tier,
+            )),
+        )
         .nest("/v1/erp", erp_routes())
         .nest("/v1/services", services_routes())
-        .nest("/v1/bitvm2", bitvm_routes())
+        .nest("/v1/bitvm2", bitvm_routes(state.clone()))
         .nest("/v1/evm", evm_routes())
         .nest("/v1/cosmos", cosmos_routes())
         .nest("/v1/stacks", stacks_routes())
@@ -230,13 +254,24 @@ pub fn app_router(
         .with_state(state)
 }
 
-pub fn bitvm_routes() -> Router<AppState> {
+pub fn bitvm_routes(state: AppState) -> Router<AppState> {
+    // The deprecated /verify-state-root stub stays reachable (it only returns
+    // 501); the canonical verifier is an Enterprise feature.
+    let canonical = canonical_bitvm_routes().layer(axum::middleware::from_fn_with_state(
+        (
+            state,
+            TierGuard {
+                required: SubscriptionTier::Enterprise,
+            },
+        ),
+        require_tier,
+    ));
     Router::new()
         .route(
             "/verify-state-root",
             post(|| async { legacy_bitvm_unavailable() }),
         )
-        .merge(canonical_bitvm_routes())
+        .merge(canonical)
 }
 
 pub fn evm_routes() -> Router<AppState> {
