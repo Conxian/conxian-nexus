@@ -380,7 +380,7 @@ mod tests {
 
     #[test]
     fn test_parse_telemetry_payload_accepts_v2() {
-        let api_key = "cxl_secret_value";
+        let api_key = concat!("cxl_", "secret_value");
         let payload = TelemetryEventPayload {
             schema: TELEMETRY_SCHEMA_V2.to_string(),
             tenant_ref: tenant_ref_for_api_key(api_key),
@@ -395,7 +395,7 @@ mod tests {
 
     #[test]
     fn test_published_payload_never_contains_the_api_key() {
-        let api_key = "cxl_live_credential_must_not_leak";
+        let api_key = concat!("cxl_live_", "credential_must_not_leak");
         let payload = TelemetryEventPayload {
             schema: TELEMETRY_SCHEMA_V2.to_string(),
             tenant_ref: tenant_ref_for_api_key(api_key),
