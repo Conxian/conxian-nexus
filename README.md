@@ -113,6 +113,11 @@ Comprehensive documentation is available at [docs.conxian-labs.com/nexus](https:
     cargo build --workspace
     cargo test --workspace
     ```
+    The replay conformance suites fail closed without an explicitly disposable
+    PostgreSQL fixture, so a bare `cargo test` exits non-zero by design. That is
+    the guard working, not a broken build. See
+    [`docs/REPLAY_CONFORMANCE.md`](docs/REPLAY_CONFORMANCE.md) for the one-container
+    fixture, the required role and the exact environment variables.
 
 4.  **Running the Node**:
     Start the Nexus node directly using Cargo:
