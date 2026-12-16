@@ -53,11 +53,11 @@ This document maps identified security holes, protocol gaps, and active research
 - **Remediation**:
   - **BitVM2**: Canonical BN254 Groth16 verifier using `ark-groth16` (`src/executor/bitvm_groth16.rs`).
   - **EVM (v0.4.23)**: Merkle Patricia Trie (MPT) node hash chain verification against `receipt_root` using Keccak-256 (`src/executor/evm.rs`).
-  - **Cosmos (v0.4.23)**: Base64 header payload decoding, SHA-256 digest validation, and height progression checks (`src/executor/cosmos.rs`).
-  - **Solana (v0.4.23 Upgrade)**: Ed25519 signature checks, fee payer base58 public key validation, slot progression, and transaction digest commitment (`src/executor/solana.rs`).
+  - **Cosmos (v0.4.23)**: Base64 header decoding, SHA-256 digest and height progression checks, then **fails closed**: validator quorum signatures are not verified (`src/executor/cosmos.rs`).
+  - **Solana (v0.4.23 Upgrade)**: Fee payer and signature structure checks and slot binding, then **fails closed**: Ed25519 signatures are not verified (`src/executor/solana.rs`).
   - **Stacks / sBTC (v0.4.23 Upgrade)**: Stacks address prefix (`SP`/`ST`) validation, 0x-hex tx_id verification, sBTC amount bounds enforcement, duplicate transaction detection, and SQLx PostgreSQL persistence (`src/executor/stacks.rs`).
-  - **Sui (v0.4.23 Active REST Endpoint)**: BCS transaction certificate validation, checkpoint sequence bounds, Move object digest hashing, quorum signature validation (`src/executor/sui.rs`), and `/v1/verify/sui` HTTP REST endpoint (`src/api/rest.rs`).
-  - **Aptos (v0.4.23 Active REST Endpoint)**: Ledger version checks, JMT accumulator root validation, SHA-3-256 proof node hash commitments, AptosBFT signature verification (`src/executor/aptos.rs`), and `/v1/verify/aptos` HTTP REST endpoint (`src/api/rest.rs`).
+  - **Sui (v0.4.23 Active REST Endpoint)**: Transaction certificate structure, checkpoint binding and Move object digest hashing, then **fails closed**: BLS validator quorum signatures are not verified (`src/executor/sui.rs`, `/v1/verify/sui`).
+  - **Aptos (v0.4.23 Active REST Endpoint)**: Ledger version and anchored-root checks plus SHA-3-256 commitments, then **fails closed**: JMT proof walking and AptosBFT signatures are not verified (`src/executor/aptos.rs`, `/v1/verify/aptos`).
 - **Code**: `src/executor/evm.rs`, `src/executor/cosmos.rs`, `src/executor/solana.rs`, `src/executor/stacks.rs`, `src/executor/sui.rs`, `src/executor/aptos.rs`, `src/executor/bitvm_groth16.rs`
 
 ### 2.4 SRL-1 Recovery (Hole 3.1)

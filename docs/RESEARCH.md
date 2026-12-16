@@ -211,7 +211,7 @@ CXIP-1317 establishes the organization-wide protocol refinement and technical up
 ### 14.2 Strategic Refinement Pillars
 
 1. **Glass Node Multi-Chain Verifier Scaling (NIP-005 Phase 2 & BitVM3)**:
-   - Real cryptographic verification across all Tier 1 chain families: Bitcoin (BitVM2 BN254 Groth16, BitVM3 garbled circuits, Stacks/sBTC, Fedimint e-cash), EVM (MPT Keccak-256 root matching), Cosmos (IBC Tendermint SHA-256 header digests), Solana (Ed25519 & slot verification), Sui (BCS transaction effects & Move objects), and Aptos (Jellyfish Merkle Tree state proofs).
+   - Cryptographic verification where a real verifier exists: Bitcoin (BitVM2 BN254 Groth16, BitVM3 garbled circuits, Stacks/sBTC, Fedimint e-cash) and EVM (MPT Keccak-256 receipt walk). Cosmos, Solana, Sui and Aptos currently bind to anchored checkpoints but fail closed because validator signatures and state proofs are not verified.
    - Elimination of structural-only mock verifiers in favor of zero-knowledge, cryptographic, or state-proof assertions.
 
 2. **Cross-Repo Proof Envelope & Verifier Ownership Alignment (Candidate C)**:

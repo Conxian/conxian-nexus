@@ -1,8 +1,8 @@
 //! Sui Move-Based Multi-Chain Verification Adapter.
 //!
-//! Provides cryptographic verification of Sui BCS-encoded transaction certificates,
-//! Move object state mutations, Narwhal/Bullshark checkpoint sequence numbers,
-//! and BLS12-381 validator set quorum signatures.
+//! Validates Sui transaction-certificate structure and binds it to an anchored
+//! checkpoint. BLS12-381 validator quorum verification is not implemented, so
+//! the adapter fails closed instead of returning cryptographic evidence.
 
 use crate::storage::Storage;
 use crate::verification::trust::{AnchorChain, TrustAnchorRegistry};
@@ -56,12 +56,12 @@ impl SuiAdapter {
         self
     }
 
-    /// Cryptographically verifies a Sui transaction effects payload.
+    /// Validates a Sui transaction effects payload and binds it to a trusted checkpoint.
     ///
     /// Validates:
     /// 1. Transaction digest format (base58 / 32-byte hex, length 32-64 chars).
     /// 2. Valid sender account address format (0x-prefixed 32-byte hex address).
-    /// 3. Non-empty validator signatures set (quorum threshold enforcement).
+    /// 3. Non-empty validator signatures set (structure only; no quorum check).
     /// 4. Mutated Move object digests and positive gas budget bounds.
     /// 5. Computes a canonical SHA-256 state commitment hash over the Sui execution certificate.
     pub async fn verify_transaction(
@@ -164,14 +164,20 @@ impl SuiAdapter {
         }
         let commitment_hash = format!("0x{}", hex::encode(hasher.finalize()));
 
+        // An anchored checkpoint binds the payload to a known root, but this
+        // adapter does not verify the validator quorum signatures. Returning
+        // `verified: true` here would present a hash as cryptographic evidence.
         Ok(SuiVerificationResponse {
-            verified: true,
-            assurance: "anchored_checkpoint".to_string(),
+            verified: false,
+            assurance: "none".to_string(),
             transaction_digest: payload.transaction_digest.clone(),
             checkpoint_sequence_number: payload.checkpoint_sequence_number,
             mutated_objects_count: payload.mutated_object_ids.len(),
             commitment_hash,
-            error: None,
+            error: Some(
+                "Sui cryptographic verifier not configured: validator quorum signatures were not verified"
+                    .to_string(),
+            ),
         })
     }
 }
@@ -196,7 +202,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_sui_verification_success() {
+    async fn test_sui_verification_fails_closed_without_quorum() {
         let adapter = anchored_adapter(
             45001920,
             "0xabcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
@@ -215,7 +221,11 @@ mod tests {
         };
 
         let res = adapter.verify_transaction(&payload).await.unwrap();
-        assert!(res.verified);
+        assert!(!res.verified);
+        assert!(res
+            .error
+            .unwrap()
+            .contains("cryptographic verifier not configured"));
         assert_eq!(res.checkpoint_sequence_number, 45001920);
         assert_eq!(res.mutated_objects_count, 1);
         assert!(!res.commitment_hash.is_empty());

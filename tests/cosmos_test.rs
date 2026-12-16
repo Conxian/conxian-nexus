@@ -48,7 +48,7 @@ async fn setup_test_app(anchors: TrustAnchorRegistry) -> (axum::Router, Arc<Stor
 }
 
 #[tokio::test]
-async fn test_cosmos_ibc_verification_success() {
+async fn test_cosmos_ibc_verification_fails_closed_without_quorum() {
     let header_bytes = b"tendermint_header_payload_bytes_v123456";
     let encoded_header = BASE64.encode(header_bytes);
     let anchor = TrustAnchor::new(
@@ -82,12 +82,12 @@ async fn test_cosmos_ibc_verification_success() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = response.into_body().collect().await.unwrap().to_bytes();
     let res: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(res["valid"], true);
+    assert_eq!(res["valid"], false);
     assert_eq!(res["client_id"], "07-tendermint-0");
     assert!(res["trust_level"]
         .as_str()
         .unwrap()
-        .contains("anchored Tendermint header"));
+        .contains("validator quorum not verified"));
 }
 
 #[tokio::test]
