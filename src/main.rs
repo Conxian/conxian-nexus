@@ -74,9 +74,18 @@ where
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    rustls::crypto::aws_lc_rs::default_provider()
+    // `install_default()` fails only when another crate already installed a
+    // provider, which would silently override the aws-lc-rs choice made in
+    // ADR-007. Tracing is not initialised yet, so report on stderr.
+    if rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
-        .ok();
+        .is_err()
+    {
+        eprintln!(
+            "warning: a rustls crypto provider was already installed; \
+             the aws-lc-rs provider from ADR-007 did not take effect"
+        );
+    }
     // Load environment variables
     dotenvy::dotenv().ok();
 
