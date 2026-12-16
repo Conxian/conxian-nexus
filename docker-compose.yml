@@ -34,6 +34,26 @@ services:
       timeout: 5s
       retries: 5
 
+  conformance:
+    # Throwaway database for `cargo test --locked`. Separate from `postgres`
+    # because the suite drops and recreates schema, which must never touch the
+    # application database. Port 5433 keeps it out of the way of a local
+    # Postgres on 5432.
+    image: postgres:19
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres-fixture-only
+      - POSTGRES_DB=conformance_test
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - ./scripts/conformance_init.sql:/docker-entrypoint-initdb.d/10-conformance.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d conformance_test"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
   redis:
     image: redis:7
     # Keep Redis on the compose network only; publishing it exposes an

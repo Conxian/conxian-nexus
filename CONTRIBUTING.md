@@ -42,6 +42,33 @@ To set up your local environment for development:
    python3 scripts/check_dependency_declarations.py
    ```
 
+## Running the full test suite
+
+`cargo test --locked` alone fails on a clean checkout. Ten conformance tests
+require a database they are allowed to destroy, and refuse to run without one:
+
+```
+CONFORMANCE_DATABASE_URL is required
+```
+
+That guard is deliberate — the tests drop and recreate schema. The fixture is
+committed so nobody has to reverse engineer it:
+
+```bash
+./scripts/conformance_fixture.sh test        # start a throwaway database, test, tear down
+./scripts/conformance_fixture.sh up          # leave it running
+./scripts/conformance_fixture.sh env         # print the variables it exports
+```
+
+It uses the `conformance` service in `docker-compose.yml`, which is separate from
+the application `postgres` service and listens on `127.0.0.1:5433`. If you
+already have a disposable server, export the two variables from `env` and run
+`./scripts/conformance_fixture.sh test-existing`.
+
+`scripts/test_conformance_fixture.py` fails if the fixture and the tests drift
+apart, so renaming a variable in `tests/support/conformance_database.rs` breaks
+CI rather than a developer's afternoon.
+
 ## Coding Standards
 
 - Follow standard Rust formatting (`cargo fmt`).
