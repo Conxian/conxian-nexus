@@ -1511,7 +1511,7 @@ mod verify_endpoint_tests {
     }
 
     #[tokio::test]
-    async fn test_verify_sui_endpoint_success() {
+    async fn test_verify_sui_endpoint_fails_closed_without_quorum() {
         let app = test_router_with_state(true, RGBRolloutMode::Disabled, HashSet::new()).await;
         let payload = crate::executor::sui::SuiVerificationPayload {
             transaction_digest: "G3qZp...".to_string(),
@@ -1536,11 +1536,11 @@ mod verify_endpoint_tests {
             .unwrap();
 
         let response = app.oneshot(req).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
-    async fn test_verify_aptos_endpoint_success() {
+    async fn test_verify_aptos_endpoint_fails_closed_without_jmt() {
         let app = test_router_with_state(true, RGBRolloutMode::Disabled, HashSet::new()).await;
         let payload = crate::executor::aptos::AptosVerificationPayload {
             ledger_version: 120491000,
@@ -1565,7 +1565,7 @@ mod verify_endpoint_tests {
             .unwrap();
 
         let response = app.oneshot(req).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

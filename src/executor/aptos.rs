@@ -1,8 +1,8 @@
 //! Aptos Move-Based Multi-Chain Verification Adapter.
 //!
-//! Provides cryptographic verification of Aptos BCS-encoded transactions,
-//! Jellyfish Merkle Tree (JMT) sparse Merkle state proofs, AptosBFT LedgerInfo
-//! accumulator roots, and BLS12-381 multi-signatures.
+//! Validates Aptos transaction structure and binds it to an anchored ledger
+//! root. JMT proof walking and ledger-signature verification are not
+//! implemented, so the adapter fails closed.
 
 use crate::storage::Storage;
 use crate::verification::trust::{AnchorChain, TrustAnchorRegistry};
@@ -54,7 +54,7 @@ impl AptosAdapter {
         self
     }
 
-    /// Cryptographically verifies an Aptos Jellyfish Merkle Tree state proof.
+    /// Validates an Aptos payload and binds it to a trusted ledger root.
     ///
     /// Validates:
     /// 1. Transaction hash non-emptiness and 0x-hex format.
@@ -144,14 +144,20 @@ impl AptosAdapter {
         }
         let commitment_hash = format!("0x{}", hex::encode(hasher.finalize()));
 
+        // The JMT root is anchored, but the proof nodes are not walked and no
+        // ledger signature is verified. A hash of caller fields is not a state
+        // proof, so this adapter fails closed.
         Ok(AptosVerificationResponse {
-            verified: true,
-            assurance: "anchored_checkpoint".to_string(),
+            verified: false,
+            assurance: "none".to_string(),
             ledger_version: payload.ledger_version,
             transaction_hash: payload.transaction_hash.clone(),
             proof_nodes_count: payload.proof_nodes.len(),
             commitment_hash,
-            error: None,
+            error: Some(
+                "Aptos cryptographic verifier not configured: JMT proof and ledger signature were not verified"
+                    .to_string(),
+            ),
         })
     }
 }
@@ -176,7 +182,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_aptos_verification_success() {
+    async fn test_aptos_verification_fails_closed_without_jmt() {
         let adapter = anchored_adapter(
             120491000,
             "0xfedcba0987654321fedcba0987654321fedcba0987654321fedcba0987654321",
@@ -195,7 +201,11 @@ mod tests {
         };
 
         let res = adapter.verify_transaction(&payload).await.unwrap();
-        assert!(res.verified);
+        assert!(!res.verified);
+        assert!(res
+            .error
+            .unwrap()
+            .contains("cryptographic verifier not configured"));
         assert_eq!(res.ledger_version, 120491000);
         assert_eq!(res.proof_nodes_count, 2);
         assert!(!res.commitment_hash.is_empty());

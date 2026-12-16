@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 /// internal node and a proof can be forged across tree shapes.
 const LEAF_TAG: u8 = 0x00;
 const NODE_TAG: u8 = 0x01;
+const ODD_TAG: u8 = 0x02;
 
 fn hash_leaf(bytes: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();
@@ -24,6 +25,15 @@ fn hash_node(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
+/// Promotes an unpaired node without duplicating it. Hashing `node || node`
+/// would make `[a, b, c]` and `[a, b, c, c]` commit to the same root.
+fn hash_odd(node: &[u8; 32]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update([ODD_TAG]);
+    hasher.update(node);
+    hasher.finalize().into()
+}
+
 use std::sync::Mutex;
 
 pub mod epoch;
@@ -31,7 +41,11 @@ pub mod epoch;
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct MerkleProof {
     pub leaf: String,
-    pub path: Vec<(String, bool)>, // (hash, is_left)
+    pub path: Vec<(String, bool)>, // (hash, is_left); hash is empty at odd levels
+    /// Parallel to `path`: true where the node had no sibling and was promoted
+    /// with the odd-node tag instead of being hashed with a duplicated self.
+    #[serde(default)]
+    pub odd: Vec<bool>,
     pub root: String,
 }
 
@@ -147,8 +161,11 @@ impl NexusState {
         while current_level.len() > 1 {
             let mut next_level = Vec::with_capacity(current_level.len().div_ceil(2));
             for chunk in current_level.chunks(2) {
-                let right = if chunk.len() == 2 { chunk[1] } else { chunk[0] };
-                next_level.push(hash_node(&chunk[0], &right));
+                if chunk.len() == 2 {
+                    next_level.push(hash_node(&chunk[0], &chunk[1]));
+                } else {
+                    next_level.push(hash_odd(&chunk[0]));
+                }
             }
             current_level = next_level;
             levels.push(current_level.clone());
@@ -178,29 +195,28 @@ impl NexusState {
         }
 
         let mut path = Vec::new();
+        let mut odd = Vec::new();
         let mut idx = index;
 
         for level in &levels[..levels.len() - 1] {
-            let sibling_idx = if idx % 2 == 0 {
-                if idx + 1 < level.len() {
-                    idx + 1
-                } else {
-                    idx
-                }
+            if idx % 2 == 0 && idx + 1 == level.len() {
+                path.push((String::new(), false));
+                odd.push(true);
             } else {
-                idx - 1
-            };
-
-            path.push((
-                format!("0x{}", hex::encode(level[sibling_idx])),
-                idx % 2 == 0,
-            ));
+                let sibling_idx = if idx % 2 == 0 { idx + 1 } else { idx - 1 };
+                path.push((
+                    format!("0x{}", hex::encode(level[sibling_idx])),
+                    idx % 2 == 0,
+                ));
+                odd.push(false);
+            }
             idx /= 2;
         }
 
         Some(MerkleProof {
             leaf: key.to_string(),
             path,
+            odd,
             root: self.get_state_root(),
         })
     }
@@ -379,7 +395,11 @@ pub fn get_mmr_path(pos: u64, leaf_count: u64) -> Vec<u64> {
 pub fn verify_merkle_proof(proof: &MerkleProof) -> bool {
     let mut current_hash: [u8; 32] = hash_leaf(proof.leaf.as_bytes());
 
-    for (sibling_hash_str, is_left) in &proof.path {
+    for (depth, (sibling_hash_str, is_left)) in proof.path.iter().enumerate() {
+        if proof.odd.get(depth).copied().unwrap_or(false) {
+            current_hash = hash_odd(&current_hash);
+            continue;
+        }
         let sibling_hash: [u8; 32] = match hex::decode(sibling_hash_str.trim_start_matches("0x")) {
             Ok(h) if h.len() == 32 => match h.try_into() {
                 Ok(hash) => hash,
@@ -513,6 +533,7 @@ mod tests {
         let forged = MerkleProof {
             leaf: hex::encode(&concatenated),
             path: Vec::new(),
+            odd: Vec::new(),
             root: format!("0x{}", hex::encode(parent)),
         };
         assert!(!verify_merkle_proof(&forged));
@@ -526,6 +547,26 @@ mod tests {
 
         let proof = state.generate_merkle_proof("b").unwrap();
         assert!(verify_merkle_proof(&proof));
+
+        let odd_proof = state.generate_merkle_proof("c").unwrap();
+        assert!(verify_merkle_proof(&odd_proof));
+        assert!(odd_proof.odd.iter().any(|odd| *odd));
+    }
+
+    #[test]
+    fn odd_leaf_duplication_does_not_collide() {
+        let three = NexusState::new();
+        three.set_initial_leaves(vec!["a".to_string(), "b".to_string(), "c".to_string()]);
+
+        let four = NexusState::new();
+        four.set_initial_leaves(vec![
+            "a".to_string(),
+            "b".to_string(),
+            "c".to_string(),
+            "c".to_string(),
+        ]);
+
+        assert_ne!(three.get_state_root(), four.get_state_root());
     }
 
     #[test]
