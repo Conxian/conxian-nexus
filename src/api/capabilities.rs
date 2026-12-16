@@ -21,6 +21,36 @@ fn chain_for_adapter_id(adapter_id: &str) -> Option<Chain> {
         .cloned()
 }
 
+/// Runtime configuration that decides whether an adapter can actually observe.
+/// Only endpoints the service reads are listed; an adapter without one stays
+/// `not_configured` no matter what the SDK registry advertises (Nexus #418).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ObservationRuntimeConfig {
+    pub stacks_rpc_configured: bool,
+}
+
+impl ObservationRuntimeConfig {
+    pub fn from_env() -> Self {
+        fn set(key: &str) -> bool {
+            std::env::var(key)
+                .map(|value| !value.trim().is_empty())
+                .unwrap_or(false)
+        }
+        Self {
+            stacks_rpc_configured: set("STACKS_NODE_RPC_URL"),
+        }
+    }
+
+    /// `configured` means an endpoint exists for this adapter. It is not a
+    /// health or production-support claim.
+    pub fn state_for(&self, adapter_id: &str) -> &'static str {
+        match adapter_id {
+            "stacks" if self.stacks_rpc_configured => "configured",
+            _ => "not_configured",
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ObservationAdapterRegistration {
     pub adapter_id: String,
@@ -94,11 +124,15 @@ fn unclaimed_evidence() -> CapabilityEvidence {
     }
 }
 
-fn registration<T>(adapter_id: &str, _component: &T) -> ObservationAdapterRegistration {
+fn registration<T>(
+    adapter_id: &str,
+    _component: &T,
+    runtime: &ObservationRuntimeConfig,
+) -> ObservationAdapterRegistration {
     let (operation_classes, chain, family) = classify(adapter_id);
     ObservationAdapterRegistration {
         adapter_id: adapter_id.into(),
-        runtime_state: "registered".into(),
+        runtime_state: runtime.state_for(adapter_id).into(),
         health: "not-observed".into(),
         production_support: "not-evidenced".into(),
         qualified_operations: Vec::new(),
@@ -111,21 +145,39 @@ fn registration<T>(adapter_id: &str, _component: &T) -> ObservationAdapterRegist
 }
 
 pub fn registered_observation_adapters(state: &AppState) -> ObservationDiscoveryManifest {
+    registered_observation_adapters_with(state, ObservationRuntimeConfig::from_env())
+}
+
+pub fn registered_observation_adapters_with(
+    state: &AppState,
+    runtime: ObservationRuntimeConfig,
+) -> ObservationDiscoveryManifest {
     // These references bind discovery to actual typed components in AppState.
-    // None of their RPC/provider state is probed or inferred here.
+    // Runtime state comes from configuration only; nothing is probed here.
     let adapters = vec![
-        registration("bitcoin", &state.nexus_state),
-        registration("aptos", &state.executor.aptos_adapter),
-        registration("cosmos", &state.executor.cosmos_adapter),
-        registration("evm", &state.executor.evm_adapter),
-        registration("fedimint", &state.executor.fedimint_adapter),
-        registration("lightning", &state.executor.lightning_adapter),
-        registration("rgb", &state.executor.rgb_adapter),
-        registration("solana", &state.executor.solana_adapter),
-        registration("stacks", &state.executor.stacks_adapter),
-        registration("sui", &state.executor.sui_adapter),
+        registration("bitcoin", &state.nexus_state, &runtime),
+        registration("aptos", &state.executor.aptos_adapter, &runtime),
+        registration("cosmos", &state.executor.cosmos_adapter, &runtime),
+        registration("evm", &state.executor.evm_adapter, &runtime),
+        registration("fedimint", &state.executor.fedimint_adapter, &runtime),
+        registration("lightning", &state.executor.lightning_adapter, &runtime),
+        registration("rgb", &state.executor.rgb_adapter, &runtime),
+        registration("solana", &state.executor.solana_adapter, &runtime),
+        registration("stacks", &state.executor.stacks_adapter, &runtime),
+        registration("sui", &state.executor.sui_adapter, &runtime),
     ];
     observation_discovery(adapters)
+}
+
+/// Chains with a configured endpoint. Everything else is registered but not
+/// observable, so it must never be presented as active support.
+pub fn configured_chains(manifest: &ObservationDiscoveryManifest) -> Vec<String> {
+    manifest
+        .adapters
+        .iter()
+        .filter(|adapter| adapter.runtime_state == "configured")
+        .filter_map(|adapter| adapter.chain.clone())
+        .collect()
 }
 
 fn observation_discovery(
@@ -160,9 +212,9 @@ mod tests {
     #[test]
     fn registrations_are_sorted_without_qualified_operations() {
         let manifest = observation_discovery(vec![
-            registration("evm", &()),
-            registration("bitcoin", &()),
-            registration("evm", &()),
+            registration("evm", &(), &ObservationRuntimeConfig::default()),
+            registration("bitcoin", &(), &ObservationRuntimeConfig::default()),
+            registration("evm", &(), &ObservationRuntimeConfig::default()),
         ]);
         assert_eq!(
             manifest
@@ -172,9 +224,13 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["bitcoin", "evm"]
         );
-        assert!(manifest.adapters.iter().all(|a| a.health == "not-observed"
-            && a.production_support == "not-evidenced"
-            && a.qualified_operations.is_empty()));
+        assert!(manifest
+            .adapters
+            .iter()
+            .all(|a| a.runtime_state == "not_configured"
+                && a.health == "not-observed"
+                && a.production_support == "not-evidenced"
+                && a.qualified_operations.is_empty()));
     }
 
     #[test]
@@ -190,7 +246,11 @@ mod tests {
 
     #[test]
     fn known_chain_adapter_is_bound_to_taxonomy() {
-        let manifest = observation_discovery(vec![registration("bitcoin", &())]);
+        let manifest = observation_discovery(vec![registration(
+            "bitcoin",
+            &(),
+            &ObservationRuntimeConfig::default(),
+        )]);
         let bitcoin = &manifest.adapters[0];
         assert_eq!(bitcoin.chain.as_deref(), Some("bitcoin"));
         assert!(bitcoin.family.is_some());
@@ -199,7 +259,11 @@ mod tests {
 
     #[test]
     fn registration_never_claims_evidence_or_custody() {
-        let manifest = observation_discovery(vec![registration("bitcoin", &())]);
+        let manifest = observation_discovery(vec![registration(
+            "bitcoin",
+            &(),
+            &ObservationRuntimeConfig::default(),
+        )]);
         let adapter = &manifest.adapters[0];
         assert_eq!(adapter.evidence.api, "not_evidenced");
         assert_eq!(adapter.evidence.production_support, "not_evidenced");
@@ -211,15 +275,67 @@ mod tests {
         // Fedimint has no Core taxonomy chain binding, so it must be reported
         // unavailable rather than inferred observable. RGB and Lightning are
         // taxonomy chains and are therefore bound.
-        let fedimint = &observation_discovery(vec![registration("fedimint", &())]).adapters[0];
+        let fedimint = &observation_discovery(vec![registration(
+            "fedimint",
+            &(),
+            &ObservationRuntimeConfig::default(),
+        )])
+        .adapters[0];
         assert_eq!(fedimint.operation_classes, ["unavailable"]);
         assert!(fedimint.chain.is_none());
         assert!(fedimint.family.is_none());
 
         for bound in ["rgb", "lightning"] {
-            let adapter = &observation_discovery(vec![registration(bound, &())]).adapters[0];
+            let adapter = &observation_discovery(vec![registration(
+                bound,
+                &(),
+                &ObservationRuntimeConfig::default(),
+            )])
+            .adapters[0];
             assert_eq!(adapter.operation_classes, ["observe", "verify"]);
             assert!(adapter.chain.is_some());
+        }
+    }
+
+    #[test]
+    fn configured_adapter_reports_configured_and_stays_unproven() {
+        let runtime = ObservationRuntimeConfig {
+            stacks_rpc_configured: true,
+        };
+        let manifest = observation_discovery(vec![registration("stacks", &(), &runtime)]);
+        assert_eq!(manifest.adapters[0].runtime_state, "configured");
+        assert_eq!(configured_chains(&manifest), ["stacks"]);
+        // Configured is not a production claim.
+        assert_eq!(manifest.adapters[0].production_support, "not-evidenced");
+        assert_eq!(manifest.adapters[0].evidence.integration, "not_evidenced");
+    }
+
+    #[test]
+    fn unconfigured_adapters_are_never_presented_as_observable() {
+        let runtime = ObservationRuntimeConfig::default();
+        let manifest = observation_discovery(vec![
+            registration("stacks", &(), &runtime),
+            registration("evm", &(), &runtime),
+            registration("bitcoin", &(), &runtime),
+        ]);
+        assert!(configured_chains(&manifest).is_empty());
+        assert!(manifest
+            .adapters
+            .iter()
+            .all(|adapter| adapter.runtime_state == "not_configured"));
+    }
+
+    #[test]
+    fn configuration_is_the_only_input_to_runtime_state() {
+        let off = ObservationRuntimeConfig::default();
+        let on = ObservationRuntimeConfig {
+            stacks_rpc_configured: true,
+        };
+        assert_eq!(off.state_for("stacks"), "not_configured");
+        assert_eq!(on.state_for("stacks"), "configured");
+        // An adapter with no endpoint stays unconfigured however the flag is set.
+        for adapter in ["evm", "bitcoin", "cosmos", "sui", "fedimint"] {
+            assert_eq!(on.state_for(adapter), "not_configured");
         }
     }
 
@@ -237,8 +353,12 @@ mod tests {
             "stacks",
             "sui",
         ];
-        let manifest =
-            observation_discovery(adapters.iter().map(|id| registration(id, &())).collect());
+        let manifest = observation_discovery(
+            adapters
+                .iter()
+                .map(|id| registration(id, &(), &ObservationRuntimeConfig::default()))
+                .collect(),
+        );
         assert_eq!(manifest.adapters.len(), adapters.len());
         for adapter in &manifest.adapters {
             if adapter.operation_classes == ["unavailable"] {
