@@ -32,14 +32,14 @@ pub struct IBCVerificationResult {
 
 /// Protocol Adapter for Cosmos / IBC family.
 pub struct CosmosAdapter {
-    storage: Arc<Storage>,
+    _storage: Arc<Storage>,
     anchors: Arc<TrustAnchorRegistry>,
 }
 
 impl CosmosAdapter {
     pub fn new(storage: Arc<Storage>) -> Self {
         Self {
-            storage,
+            _storage: storage,
             anchors: Arc::new(TrustAnchorRegistry::new()),
         }
     }
@@ -52,12 +52,13 @@ impl CosmosAdapter {
 
     /// Verifies an IBC light client update.
     ///
-    /// [NIP-005 Phase 2] Cryptographic Tendermint Header Verification:
+    /// Structural Tendermint header validation with trusted-checkpoint binding:
     /// 1. Structural validation of `client_id`.
     /// 2. Base64 decoding of Tendermint header payload.
-    /// 3. SHA-256 cryptographic digest computation of decoded header.
+    /// 3. SHA-256 digest of the decoded header, checked against an anchor.
     /// 4. Height progression enforcement (`latest_height > trusted_height`).
-    /// 5. Persistent audit recording in `cosmos_verified_client_updates`.
+    ///
+    /// Returns `valid: false` until validator signatures and quorum are verified.
     pub async fn verify_client_update(
         &self,
         update: &IBCClientUpdate,
@@ -121,25 +122,18 @@ impl CosmosAdapter {
             };
 
         let trust_level = format!(
-            "T1 (anchored Tendermint header {} at height {})",
+            "None (anchored Tendermint header {} at height {}, validator quorum not verified)",
             &header_hash_hex[..8],
             anchor.height
         );
 
-        let _ = sqlx::query(
-            "INSERT INTO cosmos_verified_client_updates (client_id, latest_height, trust_level)
-             VALUES ($1, $2, $3)
-             ON CONFLICT (client_id) DO UPDATE SET latest_height = EXCLUDED.latest_height, trust_level = EXCLUDED.trust_level",
-        )
-        .bind(&update.client_id)
-        .bind(latest_height as i64)
-        .bind(&trust_level)
-        .execute(&self.storage.pg_pool)
-        .await;
-
+        // The header hash matches an anchored checkpoint, but no Tendermint
+        // validator signature or voting-power quorum is checked. A digest is
+        // not light-client evidence, so this adapter fails closed and does not
+        // persist a "verified" update.
         Ok(IBCVerificationResult {
-            valid: true,
-            assurance: "anchored_checkpoint".to_string(),
+            valid: false,
+            assurance: "none".to_string(),
             client_id: update.client_id.clone(),
             latest_height,
             trust_level,

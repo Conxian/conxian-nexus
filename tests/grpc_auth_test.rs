@@ -122,25 +122,22 @@ async fn test_grpc_auth_not_found_in_redis() {
 }
 
 #[tokio::test]
-async fn test_grpc_auth_authorized_key() {
+async fn test_grpc_test_bypass_key_is_rejected() {
+    // The former NEXUS_GRPC_TEST_BYPASS backdoor is gone: an environment flag
+    // must never turn a hardcoded key into a valid credential.
     std::env::set_var("NEXUS_GRPC_TEST_BYPASS", "1");
     let (service, _storage) = setup_grpc_test_service(false).await;
 
-    // Use test bypass key that bypasses the Redis connection check under test
-    let api_key = "valid_grpc_test_api_key_123";
-
-    // Call with valid API key
     let mut request = Request::new(ServicesRequest {});
     request
         .metadata_mut()
-        .insert("x-api-key", api_key.parse().unwrap());
+        .insert("x-api-key", "valid_grpc_test_api_key_123".parse().unwrap());
     let response = service.get_services(request).await;
 
     std::env::remove_var("NEXUS_GRPC_TEST_BYPASS");
 
     assert!(
-        response.is_ok(),
-        "Request should succeed with authorized key: {:?}",
-        response.err()
+        response.is_err(),
+        "The removed test bypass key must not authenticate"
     );
 }
