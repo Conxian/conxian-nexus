@@ -49,6 +49,8 @@ jobs:
       run: bash scripts/test_release_version_validation.sh
     - name: Check Lightning coverage source contracts
       run: python3 -m unittest discover -s scripts -p test_check_lightning_coverage.py
+    - name: Check the conformance fixture matches what the tests require
+      run: python3 -m unittest discover -s scripts -p test_conformance_fixture.py
     - name: Install Gitleaks
       run: |
         VERSION="8.18.2"
