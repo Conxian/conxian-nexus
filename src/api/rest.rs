@@ -590,19 +590,18 @@ async fn get_proof_manifest(State(state): State<AppState>) -> impl IntoResponse 
                 peaks: mmr_peaks,
                 initialized: true,
             },
-            service: ServiceMetadata {
-                version: env!("CARGO_PKG_VERSION").to_string(),
-                proof_surface_version: "1.0.0".to_string(),
-                supported_chains_semantics: "legacy-interface-families-not-live-support".into(),
-                adapter_discovery: Some(crate::api::capabilities::registered_observation_adapters(
-                    &state,
-                )),
-                supported_chains: vec![
-                    "stacks".to_string(),
-                    "bitcoin".to_string(),
-                    "evm".to_string(),
-                    "cosmos".to_string(),
-                ],
+            service: {
+                // Derived from configuration, never a literal list: an adapter
+                // with no endpoint is registered but not observable (Nexus #418).
+                let discovery = crate::api::capabilities::registered_observation_adapters(&state);
+                let supported_chains = crate::api::capabilities::configured_chains(&discovery);
+                ServiceMetadata {
+                    version: env!("CARGO_PKG_VERSION").to_string(),
+                    proof_surface_version: "1.0.0".to_string(),
+                    supported_chains_semantics: "configured-adapters-not-production-support".into(),
+                    adapter_discovery: Some(discovery),
+                    supported_chains,
+                }
             },
         }),
     )
@@ -918,9 +917,23 @@ mod tests {
         // When no transactions have been processed, MMR should be empty
         assert_eq!(manifest.mmr_info.leaf_count, Some(0));
 
-        // Verify service metadata
+        // Verify service metadata. supported_chains is derived from runtime
+        // configuration, so it may be empty and must never contain an adapter
+        // that is registered but unconfigured (Nexus #418).
         assert_eq!(manifest.service.proof_surface_version, "1.0.0");
-        assert!(!manifest.service.supported_chains.is_empty());
+        let discovery = manifest.service.adapter_discovery.as_ref().unwrap();
+        let configured = crate::api::capabilities::configured_chains(discovery);
+        assert_eq!(manifest.service.supported_chains, configured);
+        for chain in &manifest.service.supported_chains {
+            assert!(discovery.adapters.iter().any(|adapter| {
+                adapter.chain.as_deref() == Some(chain.as_str())
+                    && adapter.runtime_state == "configured"
+            }));
+        }
+        assert!(!manifest
+            .service
+            .supported_chains
+            .contains(&"evm".to_string()));
     }
 
     fn valid_rgb_contract_id() -> &'static str {
