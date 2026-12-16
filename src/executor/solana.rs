@@ -1,7 +1,8 @@
 //! Solana Chain Coverage Adapter (Phase 2 Multi-Chain Verification).
 //!
-//! Provides cryptographic verification of Solana transactions, Ed25519 signature checks,
-//! and account state proof validation.
+//! Validates Solana transaction structure and binds it to an anchored slot.
+//! Ed25519 signature verification is not implemented, so the adapter fails
+//! closed.
 
 use crate::storage::Storage;
 use crate::verification::trust::{AnchorChain, TrustAnchorRegistry};
@@ -49,13 +50,13 @@ impl SolanaAdapter {
         self
     }
 
-    /// Cryptographically verifies a Solana transaction payload.
+    /// Validates a Solana transaction payload and binds it to a trusted slot.
     ///
     /// Checks:
     /// 1. Transaction ID hex/base58 structural validity (32 to 88 chars).
     /// 2. Block hash non-emptiness and format.
     /// 3. Fee payer base58 public key length check (~32-44 chars).
-    /// 4. Non-empty signatures set and Ed25519 format validation.
+    /// 4. Non-empty signatures set (structure only; no Ed25519 verification).
     /// 5. Computes a canonical payload SHA-256 digest for state commitment.
     pub async fn verify_transaction(
         &self,
@@ -143,13 +144,19 @@ impl SolanaAdapter {
         }
         let digest = format!("0x{}", hex::encode(hasher.finalize()));
 
+        // The block hash is anchored, but the Ed25519 signatures and account
+        // keys are only length-checked. A digest of caller fields is not
+        // transaction verification, so this adapter fails closed.
         Ok(SolanaVerificationResponse {
-            verified: true,
+            verified: false,
             transaction_id: payload.transaction_id.clone(),
             slot: payload.slot,
             signature_count: payload.signatures.len(),
             digest,
-            error: None,
+            error: Some(
+                "Solana cryptographic verifier not configured: Ed25519 signatures were not verified"
+                    .to_string(),
+            ),
         })
     }
 }
@@ -174,7 +181,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_solana_verification_success() {
+    async fn test_solana_verification_fails_closed_without_ed25519() {
         let adapter = anchored_adapter(284192000, "Gh9ZwEmd");
         let payload = SolanaVerificationPayload {
             transaction_id: "5Km8z8Z2...".to_string(),
@@ -187,7 +194,11 @@ mod tests {
         };
 
         let res = adapter.verify_transaction(&payload).await.unwrap();
-        assert!(res.verified);
+        assert!(!res.verified);
+        assert!(res
+            .error
+            .unwrap()
+            .contains("cryptographic verifier not configured"));
         assert_eq!(res.slot, 284192000);
         assert!(!res.digest.is_empty());
     }

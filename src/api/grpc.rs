@@ -92,18 +92,8 @@ impl NexusGrpcService {
             return Err(Status::unauthenticated("Invalid API key format"));
         }
 
-        // The test bypass is compiled only into debug builds, so a release
-        // binary cannot honour NEXUS_GRPC_TEST_BYPASS (Nexus #588, alert #53).
-        #[cfg(debug_assertions)]
-        if api_key == "valid_grpc_test_api_key_123"
-            && std::env::var("NEXUS_GRPC_TEST_BYPASS").is_ok()
-        {
-            tracing::debug!(
-                "gRPC test-mode authentication bypassed for valid_grpc_test_api_key_123"
-            );
-            return Ok(());
-        }
-
+        // No environment-variable bypass exists: every key, including keys
+        // used by tests, must be present in the Redis credential store.
         // Validate API key against Redis persistent credential store (apikey:<api_key>)
         let redis_key = format!("apikey:{}", api_key);
         let redis_client = self.storage.redis_client.clone();

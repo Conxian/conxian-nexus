@@ -129,17 +129,19 @@ empty, so an advertised healthy state always has a state commitment behind it.
 | Adapter | Established by a success | Not established |
 | --- | --- | --- |
 | EVM | The receipt is included at the claimed transaction index under the anchored receipts root (RLP/MPT walk, `src/executor/evm_mpt.rs`) | The anchored root itself |
-| Cosmos | The Tendermint header hash matches the anchored header at that height | Validator signatures, quorum, chain-id, trusted-state transition |
-| Aptos | The state root matches the anchored root at that ledger version | JMT inclusion of the transaction, ledger proof |
-| Sui | The checkpoint digest matches the anchored digest | Validator certificate signatures and quorum |
+| Cosmos | Nothing: the adapter fails closed | Validator signatures, quorum, chain-id, trusted-state transition |
+| Aptos | Nothing: the adapter fails closed | JMT inclusion of the transaction, ledger proof |
+| Sui | Nothing: the adapter fails closed | Validator certificate signatures and quorum |
+| Solana | Nothing: the adapter fails closed | Ed25519 signatures, account ownership, slot inclusion |
 
-The three checkpoint adapters answer `assurance: "anchored_checkpoint"` on
-success and `"none"` on failure. Treat that as "this node's pinned checkpoint
-agrees", not as a light-client proof: `proof_nodes` and `validator_signatures`
-are committed to in the returned hash but are not verified, so they add no
-assurance. Turning them into real verifiers needs a Tendermint light client, a
-JMT verifier and a Sui certificate verifier respectively; until then the honest
-label is what the response carries.
+The Cosmos, Aptos, Sui and Solana adapters validate structure and bind the
+payload to a pinned checkpoint, then return `verified: false` /
+`valid: false` with `assurance: "none"`. A matching anchor is not a
+light-client proof: `proof_nodes` and `validator_signatures` are committed to
+in the returned hash but are not verified. Turning them into real verifiers
+needs a Tendermint light client, a JMT verifier, a Sui certificate verifier and
+an Ed25519 transaction verifier respectively; until then the adapters must not
+claim success.
 
 ## Proof verifiers that carry their own trust material
 
