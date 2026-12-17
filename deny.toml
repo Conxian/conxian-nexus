@@ -29,7 +29,7 @@ exceptions = [
     # Separate first-party repository scanning from dependency-policy evaluation.
     # This does not approve or ratify the substantive terms, licensor authority,
     # Cargo metadata, publication, or release.
-    { allow = ["AGPL-3.0-or-later"], crate = "conxian-nexus@0.4.23" },
+    { allow = ["AGPL-3.0-or-later"], crate = "conxian-nexus" },
     { allow = ["BSL-1.0"], crate = "xxhash-rust@0.8.21" },
     { allow = ["MITNFA"], crate = "hex_lit@0.1.1" },
 ]
