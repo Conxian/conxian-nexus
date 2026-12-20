@@ -4,8 +4,8 @@ This document details the release process, versioning rules, governance sign-off
 
 ## Versioning & Tagging Policy
 
-- **Semantic Versioning**: Follow `MAJOR.MINOR.PATCH` (e.g., `0.4.23`).
-- **Tag Format**: Release tags must follow `vMAJOR.MINOR.PATCH` (e.g., `v0.4.23`).
+- **Semantic Versioning**: Follow `MAJOR.MINOR.PATCH` (e.g., `0.5.0`).
+- **Tag Format**: Release tags must follow `vMAJOR.MINOR.PATCH` (e.g., `v0.5.0`).
 - **MSRV Alignment**: Releases require Rust 1.100.0 (MSRV) as specified in `Cargo.toml` and `.github/workflows/release.yml`.
 - **Version Synchronization**: The version in `Cargo.toml`, `Cargo.lock`, and `CHANGELOG.md` must be identical prior to creating a release tag.
 

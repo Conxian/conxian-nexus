@@ -6,8 +6,9 @@ Conxian Nexus is security-sensitive infrastructure. Please report vulnerabilitie
 
 | Version | Supported |
 | ------- | --------- |
-| v0.4.x | ✅ |
-| < v0.4 | ❌ |
+| `main` (Cargo.toml 0.5.0; `v0.5.0` tag pending) | ✅ |
+| `v0.4.23` (latest tag) | ✅ |
+| < v0.4.23 | ❌ |
 
 ## Reporting a Vulnerability
 
