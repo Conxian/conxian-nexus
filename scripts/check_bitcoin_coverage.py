@@ -19,7 +19,6 @@ from pathlib import Path
 # file is a pure, Bitcoin-focused module and all instrumented lines are scoped.
 # Keep mixed-module ranges in sync with source edits that move logic blocks.
 SCOPED_LINE_RANGES: dict[str, list[tuple[int, int]] | None] = {
-    "src/sync/bip110.rs": None,
     "src/api/dlc.rs": [
         (25, 54),  # request validation + announcement/signing helpers
         (65, 76),  # deterministic invalid-request branch

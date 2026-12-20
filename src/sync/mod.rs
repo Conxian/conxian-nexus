@@ -1,5 +1,4 @@
 use sha2::Digest;
-pub mod bip110;
 pub mod chain_ingest;
 
 use crate::state::NexusState;

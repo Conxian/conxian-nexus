@@ -142,7 +142,7 @@
 
 ### Fixed
 - **R3a — ZKML rejections no longer answer `200 OK`.** `POST /v1/zkml/verify` returned `200` with `{"valid": false}` for a rejected proof, so a caller that inspected only the status code treated a forgery as attested. Rejections now return `422 Unprocessable Entity` with the same body shape. The same defect is fixed on `POST /v1/verify/zkcp`, where a well-formed but unverifiable Groth16 proof also returned `200`.
-- Correct the BIP-110 proposal status in `docs/BIP110_ALIGNMENT.md`: the canonical `bitcoin/bips` source marks BIP-110 `Closed` (Version 1.0.1, 2026-08-09) "following a chain split with stalled mining", not `Complete`. The observed-size policy module is unchanged and remains a metadata-only assessment (#516).
+- (superseded) Correct the BIP-110 proposal status in `docs/BIP110_ALIGNMENT.md`: the canonical `bitcoin/bips` source marks BIP-110 `Closed` (Version 1.0.1, 2026-08-09) "following a chain split with stalled mining", not `Complete`. The observed-size policy module is unchanged and remains a metadata-only assessment (#516).
 - Require an explicit disposable PostgreSQL fixture for replay conformance; isolate every case in a private schema, reject unsafe configuration before connection and run mandatory fixture-backed CI tests (#439).
 
 - Document the actual zkVM library envelope and unqualified backend boundary without advertising an unregistered REST route; retain trusted promotion-policy behavior.
