@@ -855,7 +855,7 @@ mod tests {
         // These gauges are process-global, so endpoint tests assert series presence, not values.
         assert!(body.contains("nexus_transactions_total"));
         assert!(body.contains("nexus_rebalances_total"));
-        // BIP-110 is Closed and was never activated; nothing may advertise it as policy.
+        // A closed proposal must never be advertised as policy.
         assert!(!body.contains("nexus_bip110"));
     }
 
