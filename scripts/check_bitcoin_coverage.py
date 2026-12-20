@@ -20,15 +20,13 @@ from pathlib import Path
 # Keep mixed-module ranges in sync with source edits that move logic blocks.
 SCOPED_LINE_RANGES: dict[str, list[tuple[int, int]] | None] = {
     "src/sync/bip110.rs": None,
-    "src/metrics.rs": None,
     "src/api/dlc.rs": [
         (25, 54),  # request validation + announcement/signing helpers
         (65, 76),  # deterministic invalid-request branch
     ],
     "src/api/rest.rs": [
-        (150, 307),  # app_router through rgb_routes and get_rgb_contract
-        (414, 436),  # aggregate BIP-110-only metrics response + handler
-        (452, 491),  # get_mmr_proof handler
+        (150, 306),  # app_router through rgb_routes and get_rgb_contract
+        (456, 495),  # get_mmr_proof handler
     ],
     "src/executor/rgb.rs": [
         (38, 45),   # rollout mode display

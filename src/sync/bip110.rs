@@ -1,5 +1,12 @@
 //! Partial, metadata-only assessment of the observed BIP-110 size rules.
 //!
+//! BIP-110 ("Reduced Data Temporary Softfork") is `Status: Closed` in the BIP
+//! registry and was never activated on any network. Bitcoin Core 30 moved the
+//! other way: `-datacarriersize` defaults to 100000 and multiple OP_RETURN
+//! outputs are permitted for relay and mining. The limits below therefore
+//! describe a rejected proposal, not relay or consensus policy, and nothing in
+//! Nexus calls this module. It is retained as a historical assessor.
+//!
 //! This module deliberately accepts caller-supplied typed observations instead
 //! of parsing raw Bitcoin transactions or connecting to a Bitcoin backend. It
 //! is a conservative policy assessment, not consensus validation. It does not
