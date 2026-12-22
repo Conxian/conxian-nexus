@@ -1,0 +1,30 @@
+{
+  "commands": [
+    {
+      "name": "install",
+      "run": "cargo fetch --locked",
+      "local": true
+    },
+    {
+      "name": "fmt",
+      "run": "cargo fmt --all -- --check",
+      "local": true
+    },
+    {
+      "name": "test",
+      "run": "cargo test --workspace --locked --lib --bins --no-fail-fast",
+      "role": "gate",
+      "timeout": 1200,
+      "local": true
+    },
+    {
+      "name": "conformance",
+      "run": "cargo test --workspace --locked --no-fail-fast --test admin_workflow_conformance --test chain_ingest_conformance --test idempotency_conformance",
+      "local": true
+    }
+  ],
+  "vcs": {
+    "org": "Conxian",
+    "repo": "conxian-nexus"
+  }
+}
