@@ -12,7 +12,7 @@ use crate::api::settlement::settlement_routes;
 use crate::api::zkml::zkml_routes;
 use crate::config::Config;
 use crate::executor::{ExecutionRequest, NexusExecutor};
-use crate::metrics::{encode_bip110_metrics, init_bip110_metrics, BIP110_PROMETHEUS_CONTENT_TYPE};
+use prometheus::Encoder;
 use crate::oracle::OracleService;
 use crate::state::NexusState;
 use crate::storage::kwil::KwilAdapter;
@@ -158,7 +158,6 @@ pub fn app_router(
     config: Arc<Config>,
 ) -> Router {
     init_prometheus_metrics();
-    init_bip110_metrics();
 
     let gateway_url = config
         .gateway_url
@@ -411,11 +410,13 @@ pub async fn health_check() -> impl IntoResponse {
     (StatusCode::OK, "OK")
 }
 
+const PROMETHEUS_CONTENT_TYPE: &str = "text/plain; version=0.0.4";
+
 fn metrics_response(encoded: prometheus::Result<Vec<u8>>) -> Response {
     match encoded {
         Ok(buffer) => Response::builder()
             .status(StatusCode::OK)
-            .header(CONTENT_TYPE, BIP110_PROMETHEUS_CONTENT_TYPE)
+            .header(CONTENT_TYPE, PROMETHEUS_CONTENT_TYPE)
             .body(Body::from(buffer))
             .expect("valid Prometheus metrics response"),
         Err(error) => {
@@ -425,14 +426,17 @@ fn metrics_response(encoded: prometheus::Result<Vec<u8>>) -> Response {
     }
 }
 
-/// Returns aggregate BIP-110-only metrics in the text exposition format.
+/// Returns the Nexus transaction and rebalance counters in the text exposition
+/// format.
 ///
-/// This endpoint is intentionally unauthenticated and must be restricted to
-/// an internal or otherwise trusted network boundary by operators. The
-/// dedicated registry contains no transaction IDs, hashes, addresses, peers,
-/// payloads, or unbounded labels.
+/// The endpoint is unauthenticated, so it exposes only process-wide counters:
+/// no transaction IDs, hashes, addresses, peers or payloads.
 async fn prometheus_metrics_handler() -> Response {
-    metrics_response(encode_bip110_metrics())
+    let mut buffer = Vec::new();
+    let encoded = prometheus::TextEncoder::new()
+        .encode(&prometheus::gather(), &mut buffer)
+        .map(|()| buffer);
+    metrics_response(encoded)
 }
 
 #[tracing::instrument(skip(state))]
@@ -825,7 +829,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_metrics_endpoint_exposes_bip110_metrics() {
+    async fn test_metrics_endpoint_exposes_nexus_counters() {
         let app = test_router_with_state(true, RGBRolloutMode::Disabled, HashSet::new()).await;
 
         let response = app
@@ -844,35 +848,15 @@ mod tests {
             .get(CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .expect("Prometheus content type should be present");
-        assert_eq!(content_type, BIP110_PROMETHEUS_CONTENT_TYPE);
+        assert_eq!(content_type, PROMETHEUS_CONTENT_TYPE);
 
         let body = response.into_body().collect().await.unwrap().to_bytes();
         let body = String::from_utf8(body.to_vec()).unwrap();
-        // These counters are process-global, so endpoint tests assert series presence, not values.
-        for classification in [
-            "within_observed_size_limits",
-            "exceeds_observed_size_limits",
-            "unknown",
-        ] {
-            assert!(body.contains(&format!(
-                "nexus_bip110_observations_assessed_total{{classification=\"{classification}\"}}"
-            )));
-        }
-        for rule in [
-            "pushdata",
-            "op_return_script",
-            "non_op_return_script_pubkey",
-            "script_argument_witness_item",
-            "taproot_control_block",
-        ] {
-            assert!(body.contains(&format!(
-                "nexus_bip110_observed_size_violations_total{{rule=\"{rule}\"}}"
-            )));
-        }
-        assert!(body.contains("nexus_bip110_observation_backend_available "));
-        assert!(!body.contains("nexus_transactions_total"));
-        assert!(!body.contains("nexus_rebalances_total"));
-        assert!(!body.contains("process_"));
+        // These gauges are process-global, so endpoint tests assert series presence, not values.
+        assert!(body.contains("nexus_transactions_total"));
+        assert!(body.contains("nexus_rebalances_total"));
+        // A closed proposal must never reappear as a metric or policy surface.
+        assert!(!body.contains("nexus_bip110"));
     }
 
     #[test]

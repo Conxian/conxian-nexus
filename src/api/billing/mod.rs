@@ -176,7 +176,7 @@ pub fn billing_routes() -> Router<AppState> {
         )
         .route(
             "/telemetry/yield-split",
-            axum::routing::get(get_sla_scorecard_handler),
+            axum::routing::get(get_yield_split_handler),
         )
 }
 
@@ -234,17 +234,33 @@ pub struct AutonomousSlaScorecardResponse {
 
 /// Unavailable until every required cloud observation and allocation policy is qualified.
 /// Reachability alone cannot establish uptime, live yield or permission to rebalance.
-pub async fn get_sla_scorecard_handler(
-    State(_state): State<AppState>,
-) -> Result<Json<AutonomousSlaScorecardResponse>, (StatusCode, Json<Value>)> {
-    Err((
+///
+/// The pointer must name an open issue that describes this capability. A closed
+/// or unrelated issue makes unimplemented work look tracked.
+const TELEMETRY_UNAVAILABLE_TRACKING: &str = "Conxian/conxian-nexus#957";
+
+fn telemetry_unavailable(capability: &'static str) -> (StatusCode, Json<Value>) {
+    (
         StatusCode::NOT_IMPLEMENTED,
         Json(json!({
             "error": "not_implemented",
-            "capability": "sla_scorecard",
-            "tracking": "Conxian/conxian-nexus#707"
+            "capability": capability,
+            "tracking": TELEMETRY_UNAVAILABLE_TRACKING
         })),
-    ))
+    )
+}
+
+pub async fn get_sla_scorecard_handler(
+    State(_state): State<AppState>,
+) -> Result<Json<AutonomousSlaScorecardResponse>, (StatusCode, Json<Value>)> {
+    Err(telemetry_unavailable("sla_scorecard"))
+}
+
+/// Same blocker as the scorecard: no qualified observation source exists yet.
+pub async fn get_yield_split_handler(
+    State(_state): State<AppState>,
+) -> Result<Json<RealtimeYieldSplitBreakdown>, (StatusCode, Json<Value>)> {
+    Err(telemetry_unavailable("yield_split"))
 }
 
 fn determine_grace_status(now: i64, grace_start: i64, roll: f32) -> GraceStatus {
@@ -951,5 +967,18 @@ mod tests {
         let (status, body) = result.unwrap_err();
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
         assert_eq!(body.0["error"], "not_implemented");
+        assert_eq!(body.0["capability"], "sla_scorecard");
+        assert_eq!(body.0["tracking"], TELEMETRY_UNAVAILABLE_TRACKING);
+    }
+
+    #[test]
+    fn telemetry_unavailable_names_its_capability_and_an_open_pointer() {
+        let (status, body) = telemetry_unavailable("yield_split");
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(body.0["error"], "not_implemented");
+        assert_eq!(body.0["capability"], "yield_split");
+        // The pointer must name an issue that describes the capability; a
+        // closed or unrelated issue makes unimplemented work look tracked.
+        assert_eq!(body.0["tracking"], TELEMETRY_UNAVAILABLE_TRACKING);
     }
 }
