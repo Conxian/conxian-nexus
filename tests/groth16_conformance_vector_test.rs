@@ -14,6 +14,7 @@ use conxian_nexus::executor::bitvm_groth16::{
 };
 use conxian_nexus::executor::canonical_bitvm::{proof_digest, receipt_id};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 fn vector() -> Value {
@@ -208,6 +209,27 @@ fn positive_vector_reproduces_every_published_digest() {
     assert_eq!(
         receipt_id(receipt.statement_hash, proof_digest(&envelope.proof)),
         expected["receipt_id"].as_str().unwrap()
+    );
+}
+
+/// The proof digest must use the shared Groth16 contract domain, not a
+/// repository-scoped one, so receipts compose with Gateway (conxian-nexus#972).
+#[test]
+fn proof_digest_uses_the_shared_contract_domain() {
+    let vector = vector();
+    let envelope = parse_gateway_envelope_json(vector["positive"]["envelope"].clone())
+        .expect("vector envelope parses");
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"CONXIAN-GROTH16-PROOF-DIGEST-V1");
+    hasher.update((envelope.proof.len() as u32).to_be_bytes());
+    hasher.update(&envelope.proof);
+    let shared: [u8; 32] = hasher.finalize().into();
+
+    assert_eq!(
+        proof_digest(&envelope.proof),
+        shared,
+        "proof digest must match Gateway's CONXIAN-GROTH16-PROOF-DIGEST-V1 framing"
     );
 }
 

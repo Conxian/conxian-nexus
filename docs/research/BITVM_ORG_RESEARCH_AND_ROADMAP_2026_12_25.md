@@ -554,18 +554,23 @@ What Gateway reproduced on the first run, and what it did not:
 | verification-key id (`CONXIAN-GROTH16-VERIFICATION-KEY-ID-V1`) | reproduced exactly |
 | commitment limbs at slots 10..=12 | same layout |
 | all 8 published mutations | rejected |
-| proof digest | **not reproduced** |
+| proof digest (`CONXIAN-GROTH16-PROOF-DIGEST-V1`) | reproduced after the 2026-12-25 alignment |
 
-The proof digest does not reproduce because this repository scopes it to
-`CONXIAN-NEXUS-CANONICAL-BITVM-PROOF-DIGEST-V1` while Gateway uses the schema
-owner's `CONXIAN-GROTH16-PROOF-DIGEST-V1`. The framing is identical; only the
-domain string differs. Since `receipt_id = H(statement_hash ‖ proof_digest)`, a
-Gateway digest can never produce a Nexus receipt id. That is not a defect yet —
-Gateway computes no receipt ids — but it is the reason the vector's
-`expected.proof_digest` and `expected.receipt_id` are Nexus receipt values and not
-contract values. The decision is [Conxian/conxian-nexus#972](https://github.com/Conxian/conxian-nexus/issues/972);
-Gateway now asserts the divergence explicitly so neither side can claim agreement
-it does not have.
+The proof digest did not reproduce while this repository scoped it to
+`CONXIAN-NEXUS-CANONICAL-BITVM-PROOF-DIGEST-V1` and Gateway used the schema
+owner's `CONXIAN-GROTH16-PROOF-DIGEST-V1`. The framing was identical; only the
+domain string differed. Since `receipt_id = H(statement_hash ‖ proof_digest)`, a
+Gateway digest could never produce a Nexus receipt id.
+
+**Resolved 2026-12-25, option A** ([Conxian/conxian-nexus#972](https://github.com/Conxian/conxian-nexus/issues/972)):
+Nexus now uses the shared contract domain, and the vector's `expected.proof_digest`
+was regenerated (`f2cd3e98…`). The proof digest therefore composes across
+repositories. `expected.receipt_id` remains a Nexus-scoped receipt value, because
+the receipt id domain is still `CONXIAN-NEXUS-CANONICAL-BITVM-RECEIPT-ID-V1` and
+Gateway computes no receipt ids; it changed only as a consequence of the proof
+digest. Gateway's consumer test now asserts agreement on the proof digest and
+keeps the receipt id explicitly Nexus-internal, so neither side can claim a
+shared receipt id it does not have.
 
 Two further points, so L2 is not read as more than it is:
 
