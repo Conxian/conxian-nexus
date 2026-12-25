@@ -7,6 +7,15 @@ pub struct Storage {
     pub redis_client: RedisClient,
 }
 
+/// A set-but-false flag must not enable a safety override.
+///
+/// `NEXUS_ALLOW_UNSAFE_DB=0` reads as "no" to every operator, so it must read as "no" here too.
+/// Only an affirmative value (`1`/`true`/`yes`/`on`) enables the override; the parser is shared
+/// with the rest of the configuration so one spelling of "yes" cannot drift from another.
+fn override_enabled(raw: Option<&str>) -> bool {
+    raw.map(crate::config::parse_flag).unwrap_or(false)
+}
+
 impl Storage {
     fn check_production_boundary(database_url: &str, redis_url: &str) -> anyhow::Result<()> {
         if !cfg!(debug_assertions) {
@@ -15,7 +24,7 @@ impl Storage {
             let redis_unauthenticated = !redis_url.contains("@");
 
             if redis_local || redis_unauthenticated {
-                if std::env::var("NEXUS_ALLOW_UNSAFE_REDIS").is_ok() {
+                if override_enabled(std::env::var("NEXUS_ALLOW_UNSAFE_REDIS").ok().as_deref()) {
                     tracing::warn!(
                         "Unsafe Redis configuration allowed by NEXUS_ALLOW_UNSAFE_REDIS override."
                     );
@@ -37,7 +46,7 @@ impl Storage {
                 || database_url.find(':') > database_url.find('@');
 
             if pg_local || pg_unauthenticated {
-                if std::env::var("NEXUS_ALLOW_UNSAFE_DB").is_ok() {
+                if override_enabled(std::env::var("NEXUS_ALLOW_UNSAFE_DB").ok().as_deref()) {
                     tracing::warn!("Unsafe PostgreSQL configuration allowed by NEXUS_ALLOW_UNSAFE_DB override.");
                 } else {
                     anyhow::bail!(
@@ -116,3 +125,33 @@ pub mod idempotency;
 pub mod kwil;
 pub mod replay_binding;
 pub mod tableland;
+
+#[cfg(test)]
+mod override_tests {
+    use super::override_enabled;
+
+    #[test]
+    fn absent_flag_does_not_enable_an_override() {
+        assert!(!override_enabled(None));
+    }
+
+    #[test]
+    fn false_spellings_do_not_enable_an_override() {
+        for value in ["0", "false", "no", "off", "", "  "] {
+            assert!(
+                !override_enabled(Some(value)),
+                "{value:?} must not enable an override"
+            );
+        }
+    }
+
+    #[test]
+    fn affirmative_spellings_enable_an_override() {
+        for value in ["1", "true", "yes", "on", "TRUE", "Yes"] {
+            assert!(
+                override_enabled(Some(value)),
+                "{value:?} must enable an override"
+            );
+        }
+    }
+}
