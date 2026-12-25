@@ -12,7 +12,6 @@ use crate::api::settlement::settlement_routes;
 use crate::api::zkml::zkml_routes;
 use crate::config::Config;
 use crate::executor::{ExecutionRequest, NexusExecutor};
-use prometheus::Encoder;
 use crate::oracle::OracleService;
 use crate::state::NexusState;
 use crate::storage::kwil::KwilAdapter;
@@ -29,6 +28,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use prometheus::Encoder;
 use prometheus::{opts, register_int_gauge, IntGauge};
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
@@ -1138,6 +1138,7 @@ pub fn verify_routes() -> Router<AppState> {
         .route("/sui", post(verify_sui))
         .route("/aptos", post(verify_aptos))
         .route("/bitvm3", post(verify_bitvm3))
+        .route("/bitvm3/disprove", post(verify_bitvm3_disprove))
         .route("/proof-envelope", post(verify_proof_envelope))
 }
 
@@ -1182,6 +1183,37 @@ async fn verify_bitvm3(
             })),
         )
             .into_response(),
+    }
+}
+
+/// BitVM3-core disprove leaf: the revealed false-output wire label must open the
+/// hashlock this node anchored from the operator's `Assert` transaction.
+async fn verify_bitvm3_disprove(
+    State(state): State<AppState>,
+    Json(request): Json<crate::executor::bitvm3::Bitvm3CoreDisputeRequest>,
+) -> impl IntoResponse {
+    use crate::executor::bitvm3::Bitvm3VerificationError;
+
+    match state.executor.verify_bitvm3_core_dispute(&request) {
+        Ok(verdict) => (StatusCode::OK, Json(verdict)).into_response(),
+        Err(err) => {
+            let status = match err {
+                Bitvm3VerificationError::EmptyAssertAnchorId
+                | Bitvm3VerificationError::InvalidDisputeLabel { .. }
+                | Bitvm3VerificationError::MalformedHex => StatusCode::BAD_REQUEST,
+                _ => StatusCode::UNPROCESSABLE_ENTITY,
+            };
+            (
+                status,
+                Json(serde_json::json!({
+                    "error": {
+                        "code": "bitvm3_dispute_rejected",
+                        "message": err.to_string(),
+                    }
+                })),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -1641,6 +1673,79 @@ mod verify_endpoint_tests {
 
         let response = app.oneshot(req).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn test_verify_bitvm3_disprove_endpoint_success() {
+        use tower::ServiceExt;
+
+        let assert_anchor_id =
+            "assert-txid-0000000000000000000000000000000000000000000000000000000001";
+        let label = [7u8; 32];
+        let hashlock = hex::encode(sha2::Sha256::digest(label));
+
+        let anchors = TrustAnchorRegistry::new()
+            .with_anchor(TrustAnchor::new(
+                AnchorChain::BitVm3,
+                1,
+                assert_anchor_id,
+                &hashlock,
+            ))
+            .unwrap();
+        let app =
+            test_router_with_anchors(anchors, true, RGBRolloutMode::Disabled, HashSet::new()).await;
+
+        let payload = crate::executor::bitvm3::Bitvm3CoreDisputeRequest {
+            assert_anchor_id: assert_anchor_id.to_string(),
+            revealed_false_output_label: hex::encode(label),
+        };
+        let req = Request::builder()
+            .method("POST")
+            .uri("/v1/verify/bitvm3/disprove")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                serde_json::to_vec(&payload).unwrap(),
+            ))
+            .unwrap();
+
+        let response = app.oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn test_verify_bitvm3_disprove_endpoint_rejects_a_wrong_label() {
+        use tower::ServiceExt;
+
+        let assert_anchor_id =
+            "assert-txid-0000000000000000000000000000000000000000000000000000000002";
+        let hashlock = hex::encode(sha2::Sha256::digest([7u8; 32]));
+
+        let anchors = TrustAnchorRegistry::new()
+            .with_anchor(TrustAnchor::new(
+                AnchorChain::BitVm3,
+                1,
+                assert_anchor_id,
+                &hashlock,
+            ))
+            .unwrap();
+        let app =
+            test_router_with_anchors(anchors, true, RGBRolloutMode::Disabled, HashSet::new()).await;
+
+        let payload = crate::executor::bitvm3::Bitvm3CoreDisputeRequest {
+            assert_anchor_id: assert_anchor_id.to_string(),
+            revealed_false_output_label: hex::encode([8u8; 32]),
+        };
+        let req = Request::builder()
+            .method("POST")
+            .uri("/v1/verify/bitvm3/disprove")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                serde_json::to_vec(&payload).unwrap(),
+            ))
+            .unwrap();
+
+        let response = app.oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
 
     #[tokio::test]

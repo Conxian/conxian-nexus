@@ -269,6 +269,14 @@ impl NexusExecutor {
         self.bitvm3_verifier.verify_fraud_proof(payload)
     }
 
+    /// Verify a BitVM3-core disprove leaf against an anchored `Assert` hashlock.
+    pub fn verify_bitvm3_core_dispute(
+        &self,
+        request: &bitvm3::Bitvm3CoreDisputeRequest,
+    ) -> Result<bitvm3::Bitvm3CoreDisputeResponse, bitvm3::Bitvm3VerificationError> {
+        self.bitvm3_verifier.verify_core_dispute(request)
+    }
+
     pub fn with_canonical_bitvm_service(
         mut self,
         service: Arc<canonical_bitvm::CanonicalBitvmService>,

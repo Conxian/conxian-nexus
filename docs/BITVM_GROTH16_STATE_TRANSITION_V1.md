@@ -1,6 +1,11 @@
 # BitVM Groth16 State-Transition Profile v1
 
-Status: implemented for `CON-1533` as a narrow Nexus verification profile.
+Status: implemented verifier boundary for `CON-1533`. **Profile identifiers are
+consensus-critical; the values below are the ones the code defines.** A real
+MMR state-transition relation now exists
+(`src/verification/state_transition_circuit.rs`), but it is not yet the circuit
+behind this profile's published vector; read "Explicit limitations" before
+treating any proof as a transition proof.
 
 ## Ownership
 
@@ -9,14 +14,10 @@ Status: implemented for `CON-1533` as a narrow Nexus verification profile.
   schema versions.
 - **Nexus owns canonical pre/post state materialization plus local pairing
   execution and required audit persistence** for
-  `conxian-nexus-bitvm-state-transition-v1`.
+  `conxian-nexus-state-transition-bn254-v1`.
 - **Core is fully decoupled from Nexus in this change.** Nexus owns the verifier
   and does not import Core's historical Groth16 verifier or modulo-reducing
-  helper. The narrow Nexus-owned compatibility module preserves only the legacy
-  deterministic signing, Clarity-call construction, and static service-status
-  behavior still consumed by Nexus. That module is not a BitVM verifier and
-  does not include Core protocol, wallet persistence, BDK, RGB, BitVM, or
-  networking behavior.
+  helper.
 - Circuit and verification-key approval/governance is separate from this byte
   contract. A key being syntactically registrable does not approve its circuit.
 
@@ -24,27 +25,43 @@ Status: implemented for `CON-1533` as a narrow Nexus verification profile.
 
 - `schema_version = 1`
 - `curve = "bn254"`
-- `circuit_id = "conxian-nexus-bitvm-state-transition-v1"`
+- `circuit_id = "conxian-nexus-state-transition-bn254-v1"`
+  (`NEXUS_STATE_TRANSITION_CIRCUIT_ID` in `src/executor/bitvm_groth16.rs`)
+- `public_inputs = 12` (`NEXUS_STATE_TRANSITION_PUBLIC_INPUTS`)
+- registry layout tag `nexus-state-transition-v1` (`NEXUS_PUBLIC_INPUT_LAYOUT_V1`
+  in `src/config.rs`)
 - Proof and verification-key bytes use Arkworks 0.6 canonical compressed
   encoding. A proof is exactly 128 bytes (`A || B || C`) with no trailing bytes.
 - Requests contain a verification-key ID, never verification-key bytes.
 - Registry records are deployment-controlled, startup-validated, disabled by
-  default, and associated with the exact schema, curve, circuit, and derived
-  key ID. No usable key causes a typed `503`; there is no fallback key.
+  default, and associated with the exact schema, curve, circuit, and derived key
+  ID. No usable key causes a typed `503`; there is no fallback key.
 
-The seven ordered 32-byte big-endian BN254 scalar encodings are:
+### Public inputs, in order
 
-0. previous root, high 128 bits, left-zero-padded
-1. previous root, low 128 bits, left-zero-padded
-2. next root, high 128 bits, left-zero-padded
-3. next root, low 128 bits, left-zero-padded
-4. `steps_verified` as `u64`, left-zero-padded
-5. witness commitment, high 128 bits, left-zero-padded
-6. witness commitment, low 128 bits, left-zero-padded
+Each of the twelve slots is a 32-byte big-endian BN254 scalar, strictly below the
+modulus, never reduced.
 
-Every value must be strictly below the BN254 scalar modulus. Nexus reconstructs
-the vector from named fields and byte-compares it before invoking Arkworks. No
-modulo reduction is allowed.
+| Slot | Meaning | Source |
+| ---: | --- | --- |
+| 0 | previous state root, high 128-bit limb | derived from `prev_state_root` |
+| 1 | previous state root, low 128-bit limb | derived from `prev_state_root` |
+| 2 | next state root, high 128-bit limb | derived from `next_state_root` |
+| 3 | next state root, low 128-bit limb | derived from `next_state_root` |
+| 4 | network tag (mainnet 1, testnet 2, signet 3, regtest 4) | block context |
+| 5 | anchor height as `u64` | block context |
+| 6 | anchor block hash, high 128-bit limb | block context |
+| 7 | anchor block hash, low 128-bit limb | block context |
+| 8 | expiry-present flag (`0` or `1`) | block context |
+| 9 | maximum valid height, or zero | block context |
+| 10 | witness commitment, high 128-bit limb | envelope |
+| 11 | witness commitment, low 128-bit limb | envelope |
+
+Splitting is fixed: bytes `0..16` big-endian become the high limb, bytes
+`16..32` become the low limb, each left-zero-extended to 32 bytes.
+
+The adapter derives all twelve slots and byte-compares them with the supplied
+vector before hashing the statement or invoking Arkworks.
 
 Roots are exactly `0x` plus 64 lowercase hexadecimal characters. The witness
 commitment is exactly 64 lowercase hexadecimal characters without `0x`.
@@ -65,8 +82,8 @@ Domains:
 - `CONXIAN-GROTH16-PROOF-DIGEST-V1`
 
 The statement contains the schema, curve/field tags, circuit ID, verification
-key ID, seven ordered public inputs, witness commitment, and Bitcoin network,
-anchor height, anchor hash, and optional expiry height.
+key ID, the twelve ordered public inputs, witness commitment, and Bitcoin
+network, anchor height, anchor hash, and optional expiry height.
 
 ## Audit and response
 
@@ -74,11 +91,8 @@ anchor height, anchor hash, and optional expiry height.
 accepted idempotently; a replay whose proof digest or other immutable field
 differs fails closed. `trace_id` is optional correlation metadata only and is
 not part of replay identity. A successful response is emitted only after
-`bitvm_groth16_v1_audit` persistence succeeds. The legacy confidence table
+`canonical_bitvm_receipts` persistence succeeds. The legacy confidence table
 remains untouched and receives no new success writes from this profile.
-
-Success contains only `valid`, `statement_hash`, `circuit_id`,
-`verification_key_id`, and circuit-authenticated `steps_verified`.
 
 ## Explicit limitations
 
@@ -90,11 +104,29 @@ This profile does **not** claim or establish:
 - circuit or verification-key governance approval;
 - production or mainnet readiness.
 
-The Bitcoin block context is structurally validated and authenticated by the
-statement. Nexus currently has no trusted live Bitcoin height/finality provider
-in this path, so the supplied anchor and optional expiry are bound but finality
-is not established.
+Two circuits exist, and they are not interchangeable:
 
-The checked-in fixture key under `tests/fixtures/` is unmistakably test-only,
-generated deterministically by `examples/generate_bitvm_groth16_fixture.rs`,
-and is never enabled by production defaults.
+- `PublicInputEqualityCircuit` (`tests/bitvm_groth16_contract_test.rs`,
+  `examples/generate_bitvm_groth16_fixture.rs`) is the circuit behind
+  `vectors/groth16-state-transition-v1.json`. It constrains each public input
+  equal to a private witness copy, so it authenticates the twelve numbers and
+  nothing about the transition between roots.
+- `MmrStateTransitionCircuit`
+  (`src/verification/state_transition_circuit.rs`) enforces slots 0..=3 and
+  10..=11 as a real relation: `next_root` is the MMR root obtained by appending
+  the witnessed 32-byte leaves to the witnessed previous peaks, using the tagged
+  SHA-256 rules of `src/state/mod.rs`, and the witness commitment is
+  `SHA256(0x03 || leaf_0 || ... || leaf_{n-1})`. Slots 4..=9 are declared but not
+  constrained by it. Its shape (`prev_size`, batch length) is a compile-time
+  parameter, so each shape needs its own verification key.
+
+The circuit behind a published vector is named in that vector's
+`profile.circuit` field. Do not claim the MMR relation from a fixture proof.
+
+Remaining work, with reasons, is listed in
+`docs/research/BITVM_ORG_RESEARCH_AND_ROADMAP_2026_12_25.md` §11.
+
+The Bitcoin block context is structurally validated and authenticated by the
+statement. Finality depends on the injected trusted tip
+(`BitcoinRpcTipProvider` or `StacksBitcoinHeightProvider`); with the default
+`UnavailableBitcoinHeightProvider` the route fails closed with `503`.

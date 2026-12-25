@@ -1,13 +1,40 @@
-//! BitVM3 Garbled-Circuit Fraud Proof Verifier.
+//! BitVM3 dispute surfaces.
 //!
-//! Provides fast-dispute assertion handling, garbled circuit gate commitment inspection,
-//! and wire label evaluation to reduce on-chain fraud challenge size to ~200 bytes.
+//! Two distinct, deliberately separated surfaces live here:
+//!
+//! * [`Bitvm3Verifier::verify_core_dispute`] implements the on-chain check that
+//!   BitVM3-core actually performs: the `Assert` output is a Taproot output
+//!   whose disprove leaf is `Hashlock(H(L*))`, where `L*` is the garbled output
+//!   label that decodes to `false`. A challenger publishes `L*` and spends that
+//!   leaf. Verification is therefore a *preimage* check against a hashlock the
+//!   node has anchored from the operator's `Assert` transaction, never against
+//!   a value supplied in the request. This surface can return
+//!   `authoritative = true`.
+//! * [`Bitvm3Verifier::verify_fraud_proof`] is the earlier gate/wire-label
+//!   observation surface. It recomputes a gate entry digest from
+//!   caller-supplied wire *values* and compares it with a gate table anchored
+//!   by a commitment that is itself derived from the payload. It is useful for
+//!   inspecting a circuit graph, but it proves nothing: it cannot establish that
+//!   the operator's committed circuit is the agreed function, nor that the
+//!   supplied wire values are the operator's. It always reports
+//!   `authoritative = false` and `evidence_class = "observation-only"`.
+//!
+//! Garbled-circuit evaluation itself happens off-chain, in the challenger. No
+//! on-chain artefact carries a full circuit, so this module never claims to
+//! have evaluated one.
 
 use crate::verification::trust::{AnchorChain, TrustAnchorRegistry};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use thiserror::Error;
+
+/// Evidence class of a verdict that is derived from caller-supplied structure.
+pub const EVIDENCE_OBSERVATION_ONLY: &str = "observation-only";
+/// Evidence class of a verdict bound to an anchored `Assert` output hashlock.
+pub const EVIDENCE_CORE_HASHLOCK: &str = "bitvm3-core-hashlock";
+/// Length of a garbled wire label in the BitVM3-core construction.
+pub const BITVM3_WIRE_LABEL_BYTES: usize = 32;
 
 /// Supported logic gate types for BitVM3 garbled circuit evaluation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,10 +83,40 @@ pub struct Bitvm3VerificationPayload {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bitvm3VerificationResponse {
     pub is_valid_fraud_proof: bool,
+    /// Always `false` for this surface. Consumers must not treat the verdict as
+    /// evidence of operator fraud.
+    pub authoritative: bool,
+    /// Always [`EVIDENCE_OBSERVATION_ONLY`].
+    pub evidence_class: String,
     pub circuit_id: String,
     pub disputed_gate_id: u32,
     pub proof_digest: String,
     pub message: String,
+}
+
+/// Request to open a BitVM3-core disprove leaf.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bitvm3CoreDisputeRequest {
+    /// Identifier the node anchored from the operator's `Assert` transaction.
+    /// Typically the `Assert` txid.
+    pub assert_anchor_id: String,
+    /// The revealed false-output wire label `L*`, 32 bytes of lowercase hex.
+    pub revealed_false_output_label: String,
+}
+
+/// Verdict for a BitVM3-core disprove leaf.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bitvm3CoreDisputeResponse {
+    /// True when the revealed label opens the anchored hashlock.
+    pub fraud_proven: bool,
+    /// True: the verdict is bound to a value that came from the chain, not the request.
+    pub authoritative: bool,
+    /// Always [`EVIDENCE_CORE_HASHLOCK`].
+    pub evidence_class: String,
+    pub assert_anchor_id: String,
+    /// `SHA256(L*)` in lowercase hex, recomputed from the revealed label.
+    pub hashlock: String,
 }
 
 /// Errors during BitVM3 fraud proof verification.
@@ -85,6 +142,10 @@ pub enum Bitvm3VerificationError {
     DuplicateGate(u32),
     #[error("unanchored: {0}")]
     Unanchored(String),
+    #[error("false-output wire label must be exactly {expected} bytes of hex, found {found}")]
+    InvalidDisputeLabel { expected: usize, found: usize },
+    #[error("assert anchor identifier cannot be empty")]
+    EmptyAssertAnchorId,
 }
 
 /// BitVM3 garbled-circuit fraud proof verifier.
@@ -205,13 +266,60 @@ impl Bitvm3Verifier {
 
         Ok(Bitvm3VerificationResponse {
             is_valid_fraud_proof: true,
+            authoritative: false,
+            evidence_class: EVIDENCE_OBSERVATION_ONLY.to_string(),
             circuit_id: payload.circuit_id.clone(),
             disputed_gate_id: gate.gate_id,
             proof_digest,
             message: format!(
-                "BitVM3 fraud proven for gate {} in circuit {}: value_mismatch={}, label_mismatch={}",
+                "observation-only: gate {} inconsistency in circuit {} (value_mismatch={}, label_mismatch={}); wire values are caller-supplied and this is not fraud evidence",
                 gate.gate_id, payload.circuit_id, value_mismatch, label_mismatch
             ),
+        })
+    }
+
+    /// Verify a BitVM3-core disprove leaf.
+    ///
+    /// The node must have anchored, from the operator's `Assert` transaction,
+    /// the hashlock of the false-output label under `assert_anchor_id`
+    /// ([`AnchorChain::BitVm3`]). A disclosed label whose `SHA256` digest equals
+    /// that anchored hashlock is the witness that spends the disprove leaf, so
+    /// the operator cannot take the timeout path: fraud is proven.
+    ///
+    /// This is the only BitVM3 check in this module whose verdict is derived
+    /// from an on-chain value rather than from the request body.
+    ///
+    /// Note: the digest algorithm must match the opcode in the concrete `Assert`
+    /// script (`OP_SHA256` here). A deployment using `OP_HASH256` must anchor
+    /// the double-SHA256 digest instead; the anchored value is authoritative,
+    /// so mismatch fails closed rather than being retried.
+    pub fn verify_core_dispute(
+        &self,
+        request: &Bitvm3CoreDisputeRequest,
+    ) -> Result<Bitvm3CoreDisputeResponse, Bitvm3VerificationError> {
+        if request.assert_anchor_id.trim().is_empty() {
+            return Err(Bitvm3VerificationError::EmptyAssertAnchorId);
+        }
+        let label = hex::decode(&request.revealed_false_output_label)
+            .map_err(|_| Bitvm3VerificationError::MalformedHex)?;
+        if label.len() != BITVM3_WIRE_LABEL_BYTES {
+            return Err(Bitvm3VerificationError::InvalidDisputeLabel {
+                expected: BITVM3_WIRE_LABEL_BYTES,
+                found: label.len(),
+            });
+        }
+
+        let hashlock = hex::encode(Sha256::digest(&label));
+        self.anchors
+            .require_block(AnchorChain::BitVm3, &request.assert_anchor_id, &hashlock)
+            .map_err(|error| Bitvm3VerificationError::Unanchored(error.to_string()))?;
+
+        Ok(Bitvm3CoreDisputeResponse {
+            fraud_proven: true,
+            authoritative: true,
+            evidence_class: EVIDENCE_CORE_HASHLOCK.to_string(),
+            assert_anchor_id: request.assert_anchor_id.clone(),
+            hashlock,
         })
     }
 }
@@ -445,5 +553,137 @@ mod tests {
 
         let err = anchored(&payload).verify_fraud_proof(&payload).unwrap_err();
         assert_eq!(err, Bitvm3VerificationError::GateNotFound(99));
+    }
+
+    fn core_anchored(assert_id: &str, label: &[u8; 32]) -> Bitvm3Verifier {
+        let hashlock = hex::encode(Sha256::digest(label));
+        let anchor = TrustAnchor::new(AnchorChain::BitVm3, 1, assert_id, &hashlock);
+        Bitvm3Verifier::new().with_trust_anchors(Arc::new(
+            TrustAnchorRegistry::new().with_anchor(anchor).unwrap(),
+        ))
+    }
+
+    #[test]
+    fn test_bitvm3_core_dispute_opens_anchored_hashlock() {
+        let label = [0xA5u8; 32];
+        let request = Bitvm3CoreDisputeRequest {
+            assert_anchor_id: "assert-txid-1".to_string(),
+            revealed_false_output_label: hex::encode(label),
+        };
+
+        let verdict = core_anchored("assert-txid-1", &label)
+            .verify_core_dispute(&request)
+            .expect("anchored label opens the disprove leaf");
+
+        assert!(verdict.fraud_proven);
+        assert!(verdict.authoritative);
+        assert_eq!(verdict.evidence_class, EVIDENCE_CORE_HASHLOCK);
+        assert_eq!(verdict.hashlock, hex::encode(Sha256::digest(label)));
+        assert_eq!(verdict.assert_anchor_id, "assert-txid-1");
+    }
+
+    #[test]
+    fn test_bitvm3_core_dispute_rejects_wrong_label() {
+        let anchored_label = [0xA5u8; 32];
+        let request = Bitvm3CoreDisputeRequest {
+            assert_anchor_id: "assert-txid-1".to_string(),
+            revealed_false_output_label: hex::encode([0x5Au8; 32]),
+        };
+
+        let err = core_anchored("assert-txid-1", &anchored_label)
+            .verify_core_dispute(&request)
+            .unwrap_err();
+        assert!(matches!(err, Bitvm3VerificationError::Unanchored(_)));
+    }
+
+    #[test]
+    fn test_bitvm3_core_dispute_rejects_unanchored_assert() {
+        let label = [0x11u8; 32];
+        let request = Bitvm3CoreDisputeRequest {
+            assert_anchor_id: "some-other-assert".to_string(),
+            revealed_false_output_label: hex::encode(label),
+        };
+
+        let err = core_anchored("assert-txid-1", &label)
+            .verify_core_dispute(&request)
+            .unwrap_err();
+        assert!(matches!(err, Bitvm3VerificationError::Unanchored(_)));
+    }
+
+    #[test]
+    fn test_bitvm3_core_dispute_rejects_short_label() {
+        let request = Bitvm3CoreDisputeRequest {
+            assert_anchor_id: "assert-txid-1".to_string(),
+            revealed_false_output_label: hex::encode([0x11u8; 31]),
+        };
+
+        let err = core_anchored("assert-txid-1", &[0x11u8; 32])
+            .verify_core_dispute(&request)
+            .unwrap_err();
+        assert_eq!(
+            err,
+            Bitvm3VerificationError::InvalidDisputeLabel {
+                expected: 32,
+                found: 31
+            }
+        );
+    }
+
+    #[test]
+    fn test_bitvm3_core_dispute_rejects_empty_anchor_id() {
+        let request = Bitvm3CoreDisputeRequest {
+            assert_anchor_id: "   ".to_string(),
+            revealed_false_output_label: hex::encode([0x11u8; 32]),
+        };
+
+        let err = core_anchored("assert-txid-1", &[0x11u8; 32])
+            .verify_core_dispute(&request)
+            .unwrap_err();
+        assert_eq!(err, Bitvm3VerificationError::EmptyAssertAnchorId);
+    }
+
+    #[test]
+    fn test_bitvm3_observation_verdict_is_never_authoritative() {
+        let gate_id = 42;
+        let nonce = sample_nonce_hex();
+        let l0 = sample_digest_hex(1);
+        let l1 = sample_digest_hex(2);
+        let claimed_out_label = sample_digest_hex(3);
+        let entry_hash = compute_entry_hash(gate_id, &nonce, &l0, &l1, &claimed_out_label);
+
+        let payload = Bitvm3VerificationPayload {
+            circuit_id: "bitvm3-circuit-alpha".to_string(),
+            challenge_nonce: nonce,
+            gate_commitments: vec![GateCommitment {
+                gate_id,
+                gate_type: Bitvm3GateType::And,
+                garbled_table_hashes: vec![entry_hash],
+            }],
+            dispute: DisputeAssertion {
+                disputed_gate_id: gate_id,
+                input_labels: vec![
+                    WireLabel {
+                        wire_id: 1,
+                        label: l0,
+                        value: true,
+                    },
+                    WireLabel {
+                        wire_id: 2,
+                        label: l1,
+                        value: true,
+                    },
+                ],
+                claimed_output_label: WireLabel {
+                    wire_id: 3,
+                    label: claimed_out_label,
+                    value: false,
+                },
+                expected_output_digest: sample_digest_hex(4),
+            },
+        };
+
+        let verdict = anchored(&payload).verify_fraud_proof(&payload).unwrap();
+        assert!(!verdict.authoritative);
+        assert_eq!(verdict.evidence_class, EVIDENCE_OBSERVATION_ONLY);
     }
 }
