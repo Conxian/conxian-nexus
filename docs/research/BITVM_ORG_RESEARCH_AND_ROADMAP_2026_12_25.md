@@ -288,6 +288,10 @@ Nexus is now at **L0**, **L1 (relation)**, **L2 (Nexus side)** and **L3
 The qualifiers matter and are listed in section 11. L4/L5 cannot be reached from
 this repository alone: they need Gateway.
 
+**L2 update (2026-12-25):** Gateway now consumes the shared vector and reproduces
+the published statement hash byte-for-byte, so L2 holds for two of the three named
+implementations. Enclave remains. See section 11, "Step 5, half done".
+
 ---
 
 ## 7. Implementation plan
@@ -532,3 +536,56 @@ stops being true. Nothing here is production-qualified.
 4. Add the header-chain relation for public inputs 4..=9 (Phase 3), or state
    loudly in every surface that the anchor is a statement, not a proof.
 5. Hand the vector to Gateway and Enclave and make their CI consume it.
+
+### Step 5, half done: Gateway consumes the vector — 2026-12-25
+
+`Conxian/conxian-gateway#1632` vendors `vectors/groth16-state-transition-v1.json`
+byte-for-byte, pins its SHA-256 (`272b2710…`) and this commit (`a1e2217`), and
+consumes it in `internal/engine/tests/nexus_state_transition_vector.rs` (9 tests).
+That closes **L2 for two of the three named implementations**. Enclave is the
+remaining one ([Conxian/conxius-enclave-sdk#1083](https://github.com/Conxian/conxius-enclave-sdk/issues/1083)),
+blocked on the BLS12-381 → BN254 move.
+
+What Gateway reproduced on the first run, and what it did not:
+
+| Value | Result |
+| --- | --- |
+| statement hash (`CONXIAN-GROTH16-STATEMENT-HASH-V1`) | reproduced exactly |
+| verification-key id (`CONXIAN-GROTH16-VERIFICATION-KEY-ID-V1`) | reproduced exactly |
+| commitment limbs at slots 10..=12 | same layout |
+| all 8 published mutations | rejected |
+| proof digest | **not reproduced** |
+
+The proof digest does not reproduce because this repository scopes it to
+`CONXIAN-NEXUS-CANONICAL-BITVM-PROOF-DIGEST-V1` while Gateway uses the schema
+owner's `CONXIAN-GROTH16-PROOF-DIGEST-V1`. The framing is identical; only the
+domain string differs. Since `receipt_id = H(statement_hash ‖ proof_digest)`, a
+Gateway digest can never produce a Nexus receipt id. That is not a defect yet —
+Gateway computes no receipt ids — but it is the reason the vector's
+`expected.proof_digest` and `expected.receipt_id` are Nexus receipt values and not
+contract values. The decision is [Conxian/conxian-nexus#972](https://github.com/Conxian/conxian-nexus/issues/972);
+Gateway now asserts the divergence explicitly so neither side can claim agreement
+it does not have.
+
+Two further points, so L2 is not read as more than it is:
+
+- **The vector is an encoding contract, not soundness evidence.** Its proof still
+  comes from `PublicInputEqualityCircuit` (`profile.circuit` says so), so L1 rests
+  on `tests/state_transition_groth16_e2e.rs`, not on the vector. Step 2 above
+  still stands.
+- **Gateway cannot check two of the eight mutations semantically.**
+  `reordered_public_inputs` and `wrong_network` need a verifier that derives the
+  expected public inputs from the MMR relation. Gateway has no MMR and catches
+  them through the proof binding instead, which is what a pairing backend does.
+
+Issues opened from this work, so nothing is carried in prose only:
+
+| Issue | What it tracks |
+| --- | --- |
+| [#971](https://github.com/Conxian/conxian-nexus/issues/971) | constrain public inputs 4..=9 to a real Bitcoin header chain (L3) |
+| [#972](https://github.com/Conxian/conxian-nexus/issues/972) | align the proof-digest domain so receipts compose |
+| [Gateway #1630](https://github.com/Conxian/conxian-gateway/issues/1630) | shape-qualified circuit id in the envelope (step 1) |
+| [Gateway #1631](https://github.com/Conxian/conxian-gateway/issues/1631) | `Assert`/`Disprove` builder + anchor publishing (L4) |
+| [Enclave #1083](https://github.com/Conxian/conxius-enclave-sdk/issues/1083) | BN254 move + consume the vector (L2, third consumer) |
+| [`.github` #151](https://github.com/Conxian/.github/issues/151) | stale BitVM3/BitVMX-GC readiness claims |
+
