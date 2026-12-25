@@ -14,7 +14,10 @@ use std::sync::Arc;
 use thiserror::Error;
 
 const RECEIPT_ID_DOMAIN: &[u8] = b"CONXIAN-NEXUS-CANONICAL-BITVM-RECEIPT-ID-V1";
-const PROOF_DIGEST_DOMAIN: &[u8] = b"CONXIAN-NEXUS-CANONICAL-BITVM-PROOF-DIGEST-V1";
+// Canonical Groth16 domain, shared with conxian-gateway and named by
+// docs/BITVM_GROTH16_STATE_TRANSITION_V1.md. The `CONXIAN-NEXUS-...` prefix this
+// used to carry made the same proof hash differently on each side of the boundary.
+const PROOF_DIGEST_DOMAIN: &[u8] = b"CONXIAN-GROTH16-PROOF-DIGEST-V1";
 pub const BACKEND_IDENTITY: &str = "arkworks-groth16-bn254";
 pub const BACKEND_VERSION: &str = "0.6.0";
 
