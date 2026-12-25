@@ -1185,7 +1185,14 @@ paths:
           description: Invalid transaction hash, state root, or empty proof nodes list
   /v1/verify/bitvm3:
     post:
-      summary: Verify BitVM3 Garbled-Circuit Fraud Proof Dispute Assertion
+      summary: Inspect a BitVM3 Garbled-Circuit Gate Assertion (observation only)
+      description: >-
+        Recomputes a gate entry digest from caller-supplied wire values and compares
+        it with a gate table anchored by the circuit identifier. The response is
+        always `authoritative: false` with `evidence_class: observation-only`: the
+        wire values come from the request and do not establish operator fraud.
+        The authoritative BitVM3-core disprove check lives on
+        `/v1/verify/bitvm3/disprove`.
       operationId: verifyBitvm3
       tags:
         - Proof Verification
@@ -1197,13 +1204,42 @@ paths:
               $ref: "#/components/schemas/Bitvm3VerificationPayload"
       responses:
         "200":
-          description: BitVM3 garbled-circuit fraud proof dispute result
+          description: BitVM3 gate assertion inspection result (never authoritative)
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Bitvm3VerificationResponse"
         "422":
           description: Invalid or unprocessable fraud proof assertion
+  /v1/verify/bitvm3/disprove:
+    post:
+      summary: Open a BitVM3-core Assert hashlock with a revealed false-output label
+      description: >-
+        Recomputes `SHA256(L*)` from the revealed false-output wire label and requires
+        it to equal the hashlock this node anchored from the operator's `Assert`
+        transaction. A match is authoritative because the hashlock came from the
+        anchored transaction, not from the request. It proves the operator committed
+        to a false output label; it does not execute the dispute or move funds.
+      operationId: verifyBitvm3Disprove
+      tags:
+        - Proof Verification
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Bitvm3CoreDisputeRequest"
+      responses:
+        "200":
+          description: Anchored hashlock opened
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Bitvm3CoreDisputeResponse"
+        "400":
+          description: Malformed request (empty anchor id, wrong label width, bad hex)
+        "422":
+          description: The revealed label does not open the anchored hashlock
 components:
   securitySchemes:
     bearerAuth:
@@ -1702,10 +1738,18 @@ components:
           type: object
     Bitvm3VerificationResponse:
       type: object
-      required: [is_valid_fraud_proof, circuit_id, disputed_gate_id, proof_digest, message]
+      required: [is_valid_fraud_proof, authoritative, evidence_class, circuit_id, disputed_gate_id, proof_digest, message]
       properties:
         is_valid_fraud_proof:
           type: boolean
+          description: Gate-level inconsistency found; not evidence of operator fraud.
+        authoritative:
+          type: boolean
+          enum: [false]
+          description: Always false on this route.
+        evidence_class:
+          type: string
+          enum: [observation-only]
         circuit_id:
           type: string
         disputed_gate_id:
@@ -1714,6 +1758,41 @@ components:
           type: string
         message:
           type: string
+
+    Bitvm3CoreDisputeRequest:
+      type: object
+      additionalProperties: false
+      required: [assert_anchor_id, revealed_false_output_label]
+      properties:
+        assert_anchor_id:
+          type: string
+          description: Identifier anchored from the operator's `Assert` transaction (typically its txid).
+        revealed_false_output_label:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: The revealed false-output wire label `L*`, 32 bytes of lowercase hex.
+
+    Bitvm3CoreDisputeResponse:
+      type: object
+      required: [fraud_proven, authoritative, evidence_class, assert_anchor_id, hashlock]
+      properties:
+        fraud_proven:
+          type: boolean
+          enum: [true]
+          description: The revealed label opens the anchored hashlock.
+        authoritative:
+          type: boolean
+          enum: [true]
+          description: The hashlock came from the anchored transaction, not from the request.
+        evidence_class:
+          type: string
+          enum: [bitvm3-core-hashlock]
+        assert_anchor_id:
+          type: string
+        hashlock:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: SHA256 of the revealed label, recomputed by this node.
 
     ZkVmVerificationPayload:
       description: >-
