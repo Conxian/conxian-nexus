@@ -10,6 +10,7 @@ pub mod frost;
 pub mod op_cat;
 pub mod proof_envelope;
 pub mod stark;
+pub mod state_transition_circuit;
 pub mod trust;
 pub mod x402;
 pub mod zkcp;

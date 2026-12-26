@@ -14,7 +14,10 @@ use std::sync::Arc;
 use thiserror::Error;
 
 const RECEIPT_ID_DOMAIN: &[u8] = b"CONXIAN-NEXUS-CANONICAL-BITVM-RECEIPT-ID-V1";
-const PROOF_DIGEST_DOMAIN: &[u8] = b"CONXIAN-NEXUS-CANONICAL-BITVM-PROOF-DIGEST-V1";
+/// Shared Groth16 contract domain, byte-identical to Gateway's. Proof digests must
+/// compose across repositories; a repository-scoped domain made them incomparable
+/// (conxian-nexus#972, option A). Only the receipt id stays Nexus-scoped.
+const PROOF_DIGEST_DOMAIN: &[u8] = b"CONXIAN-GROTH16-PROOF-DIGEST-V1";
 pub const BACKEND_IDENTITY: &str = "arkworks-groth16-bn254";
 pub const BACKEND_VERSION: &str = "0.6.0";
 

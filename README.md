@@ -20,7 +20,7 @@ Provide a verifiable synchronization, ordering, and proof layer for Conxian serv
 
 ## Status
 
-**Active development (v0.4.23).** Capabilities have different evidence levels.
+**Active development (v0.5.0).** Capabilities have different evidence levels.
 Treat a verifier as production-ready only when its implementation, conformance
 fixtures, deployment configuration, and external review satisfy its documented
 gate. The zkVM surface currently provides a fail-closed provider interface; it

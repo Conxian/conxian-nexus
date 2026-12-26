@@ -8,10 +8,12 @@
 version: 2.1
 
 orbs:
-  conxian: conxian/ci@0.1.1
+  conxian: conxian/ci@0.2.0
 
 workflows:
   ci:
     jobs:
+      - conxian/promotion-policy:
+          name: promotion-policy
       - conxian/rust-test:
           name: test

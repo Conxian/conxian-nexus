@@ -1,4 +1,8 @@
-# Conxian Nexus: Gap Analysis & Research Map (v0.4.23)
+# Conxian Nexus: Gap Analysis & Research Map (v0.4.23 snapshot)
+
+> **Historical snapshot.** Findings below were assessed at v0.4.23. The current
+> workspace version is v0.5.0 (`Cargo.toml`); re-check each status before citing it
+> as current.
 
 This document maps identified security holes, protocol gaps, and active research initiatives to their research foundations and provides a standardized prioritization score.
 
