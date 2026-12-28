@@ -32,7 +32,7 @@ impl OracleAggregator {
                 (endpoint_url, 0.5),
                 ("https://open.er-api.com/v6/latest/USD".to_string(), 0.25),
                 (
-                    "https://api.exchangerate.host/latest?base=USD".to_string(),
+                    "https://allratestoday.com/api/compat/exchangerate-host/latest?base=USD".to_string(),
                     0.25,
                 ),
             ],
